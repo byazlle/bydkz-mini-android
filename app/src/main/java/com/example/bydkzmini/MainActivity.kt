@@ -141,8 +141,15 @@ internal fun labelOf(id: String): String = ALL_COMMANDS.firstOrNull { it.id == i
 private fun iconOf(id: String): ImageVector =
     ALL_COMMANDS.firstOrNull { it.id == id }?.icon ?: Icons.Filled.DirectionsCar
 
+/** 首页常用功能下面按分组列出其余全部指令 */
+private val HOME_GROUPS: List<Pair<String, List<String>>> = listOf(
+    "车门与车窗" to listOf("jssd", "znpd", "znpds", "hbxk", "hbxg", "cctq", "clsd", "sdmd"),
+    "空调与座椅" to listOf("ktdk9", "ktgb", "ztfk", "ztfg", "zjrk", "zjrg", "ftfk", "ftfg", "fjrk", "fjrg"),
+    "车况与定位" to listOf("ssck", "gps"),
+)
+
 private const val DEFAULT_QUICK = "jscm,sdcm,gbcc,yssc"
-private const val MAX_QUICK = 6
+private const val MAX_QUICK = 4
 
 private fun readQuick(context: Context): List<String> {
     val raw = context.getSharedPreferences(ProximityService.PREFS, Context.MODE_PRIVATE)
@@ -567,14 +574,52 @@ private fun HomeScreen(
                         .padding(4.dp),
                 )
             }
-            quickIds.chunked(3).forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    row.forEach { id ->
-                        QuickAction(labelOf(id), iconOf(id), Modifier.weight(1f)) {
-                            run(labelOf(id), id)
-                        }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                quickIds.take(MAX_QUICK).forEach { id ->
+                    QuickAction(labelOf(id), iconOf(id), Modifier.weight(1f)) {
+                        run(labelOf(id), id)
                     }
-                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+                repeat((MAX_QUICK - quickIds.take(MAX_QUICK).size).coerceAtLeast(0)) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+
+    // 其余功能全部分组列出，已在常用功能里的不再重复
+    HOME_GROUPS.forEach { (title, ids) ->
+        val rest = ids.filter { it !in quickIds }
+        if (rest.isNotEmpty()) {
+            ActionCard(title, rest, run)
+        }
+    }
+}
+
+@Composable
+private fun ActionCard(
+    title: String,
+    ids: List<String>,
+    run: (String, String) -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            Spacer(Modifier.size(4.dp))
+            ids.chunked(2).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { id ->
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            onClick = { run(labelOf(id), id) },
+                        ) { Text(labelOf(id), fontSize = 13.sp) }
+                    }
+                    if (row.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
         }
@@ -1051,7 +1096,7 @@ private fun SettingsScreen(
             ) { Text("清除会话并重新登录") }
             HorizontalDivider()
             Text("日志文件：${AppLogger.logLocation()}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("版本 1.6.0（versionCode 6）· 单体 APK，无本地 HTTP", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("版本 1.6.1（versionCode 7）· 单体 APK，无本地 HTTP", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
                 "非官方协议 · 仅供个人研究 · 同账号登录会把官方 APP 挤下线，账号风控风险自行评估。",
                 fontSize = 12.sp,
