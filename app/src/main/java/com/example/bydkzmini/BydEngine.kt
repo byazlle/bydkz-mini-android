@@ -202,6 +202,9 @@ object BydEngine {
         if (vin.isEmpty()) throw RuntimeException("账号下未查询到车辆")
         resolvedVin = vin
         AppLogger.log("PROTOCOL", "车辆列表 ${vehicles.size} 辆，使用 VIN=$vin")
+        vehicles.firstOrNull()?.let { first ->
+            AppLogger.log("PROTOCOL", "车辆字段：${first.keys.joinToString(",")}")
+        }
         return c
     }
 
