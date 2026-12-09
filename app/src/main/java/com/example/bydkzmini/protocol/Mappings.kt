@@ -84,6 +84,11 @@ object Mappings {
                 Json.stringify(Commands.buildClimateParams(ctx.cfg, level)),
             )
             ctx.refreshAfterCommand()
+            try {
+                val after = ctx.getStatus()
+                ctx.log("空调下发后 vehicleState=${after["vehicleState"]} onlineState=${after["onlineState"]} time=${after["time"]}")
+            } catch (_: Exception) {
+            }
             return linkedMapOf("ret" to 200, "msg" to "空调已开启（档位 $level）")
         }
         val def = Commands.BYD_COMMANDS[id]

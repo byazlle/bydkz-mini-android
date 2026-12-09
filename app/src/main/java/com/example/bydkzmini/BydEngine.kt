@@ -104,8 +104,15 @@ object BydEngine {
         }
     }
 
+    private var lastCommandAt = 0L
+
     @Synchronized
     fun execute(id: String): JsonObject {
+        val now = System.currentTimeMillis()
+        if (now - lastCommandAt < 1200) {
+            return linkedMapOf("ret" to 429, "msg" to "操作过快，请 1 秒后再试")
+        }
+        lastCommandAt = now
         val config = cfg ?: loadConfig() ?: return linkedMapOf("ret" to 500, "msg" to "请先在设置里填写账号、密码和控车 PIN")
         if (client == null) {
             cfg = config

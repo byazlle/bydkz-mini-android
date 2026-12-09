@@ -63,7 +63,12 @@ class ProximityService : Service() {
                 } catch (_: SecurityException) {
                     null
                 } ?: return
-                if (!name.contains("BYD", ignoreCase = true)) return
+                val bound = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_BOUND_DEVICE, "") ?: ""
+                if (bound.isNotEmpty()) {
+                    if (!name.equals(bound, ignoreCase = true)) return
+                } else if (!name.contains("BYD", ignoreCase = true)) {
+                    return
+                }
 
                 val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 val unlockAt = prefs.getFloat(KEY_UNLOCK_AT, -70f)
@@ -135,6 +140,7 @@ class ProximityService : Service() {
         const val KEY_LOCK_AT = "lock_at"
         const val KEY_COOLDOWN = "cooldown_ms"
         const val KEY_UNLOCK_CMD = "unlock_cmd"
+        const val KEY_BOUND_DEVICE = "bound_device"
         private const val CHANNEL = "byd_mini_channel"
     }
 }

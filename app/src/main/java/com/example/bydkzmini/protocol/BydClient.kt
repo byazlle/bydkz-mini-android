@@ -143,15 +143,31 @@ class BydClient(
         autoType: String? = null,
     ): JsonObject {
         ensureSession()
-        val env = Envelope.buildControl(
-            cfg, session!!, vin, commandType, Crypto.md5Hex(cfg.controlPin),
-            controlParamsMap, autoType, System.currentTimeMillis(),
-        )
-        val resp = checkCode(transport.postSecure("/control/rc/remoteControl", env.outer), "/control/rc/remoteControl")
-        return try {
-            Json.parseObject(Crypto.aesDecryptUtf8(Json.str(resp["respondData"]), env.contentKey))
-        } catch (_: Exception) {
-            JsonObject()
+        var lastError: Exception? = null
+        repeat(2) { attempt ->
+            try {
+                val env = Envelope.buildControl(
+                    cfg, session!!, vin, commandType, Crypto.md5Hex(cfg.controlPin),
+                    controlParamsMap, autoType, System.currentTimeMillis(),
+                )
+                val resp = checkCode(
+                    transport.postSecure("/control/rc/remoteControl", env.outer),
+                    "/control/rc/remoteControl",
+                )
+                return@sendCommand try {
+                    Json.parseObject(Crypto.aesDecryptUtf8(Json.str(resp["respondData"]), env.contentKey))
+                } catch (_: Exception) {
+                    JsonObject()
+                }
+            } catch (e: Exception) {
+                if (e is BydApiException && e.code == "2" && attempt == 0) {
+                    lastError = e
+                    Thread.sleep(800)
+                } else {
+                    throw e
+                }
+            }
         }
+        throw lastError ?: RuntimeException("指令下发失败")
     }
 }
