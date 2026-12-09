@@ -103,6 +103,10 @@ class BydClient(
      * 发请求并解壳。若云端以 240（需要车主认证）拒绝，自动切到授权账号标识重试一次，
      * 成功后把结论持久化，后续请求不再走弯路。
      */
+    /**
+     * 发请求并解壳。云端以 240（需要车主认证）或 242（无权限）拒绝时，
+     * 自动换另一种账号标识重试一次；成功则把结论持久化，后续请求不再走弯路。
+     */
     private fun send(
         endpoint: String,
         build: (Int?) -> Envelope.TokenEnvelope,
@@ -111,9 +115,9 @@ class BydClient(
         return try {
             checkCode(transport.postSecure(endpoint, env.outer), endpoint) to env.contentKey
         } catch (e: BydApiException) {
-            if (e.code != "240") throw e
+            if (e.code != "240" && e.code != "242") throw e
             val alternate = if (shared) null else 1
-            log("云端返回 240（需要车主认证），改用 ${if (alternate == 1) "授权账号 identifierType=1" else "车主账号 identifierType=0"} 重试")
+            log("云端返回 ${e.code}，改用 ${if (alternate == 1) "授权账号 identifierType=1" else "车主账号 identifierType=0"} 重试")
             val retry = build(alternate)
             try {
                 val result = checkCode(transport.postSecure(endpoint, retry.outer), endpoint) to retry.contentKey

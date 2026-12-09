@@ -33,7 +33,7 @@
             android:exported="true"
             android:excludeFromRecents="true"
             android:noHistory="true"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            android:theme="@style/Theme.BydkzMini.Sheet">
             <intent-filter>
                 <action android:name="com.example.bydkzmini.SHORTCUT" />
                 <category android:name="android.intent.category.DEFAULT" />

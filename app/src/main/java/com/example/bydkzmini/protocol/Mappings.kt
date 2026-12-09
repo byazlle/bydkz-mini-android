@@ -71,8 +71,8 @@ object Mappings {
     }
 
     /**
-     * 一键锁车：关窗 → 下电 → 锁车。
-     * 下电（POWEROFF）在当前已知协议里没有可靠指令，失败只记录不中断，保证锁车一定执行。
+     * 一键锁车：关窗 → 关空调（实测关空调即下电） → 锁车。
+     * 云端没有独立的 POWEROFF 指令；关空调用 CLOSEAIR，失败只记录不中断，保证锁车一定执行。
      */
     private fun lockDownAll(ctx: Context): JsonObject {
         val steps = mutableListOf<String>()
@@ -87,11 +87,11 @@ object Mappings {
         Thread.sleep(700)
 
         try {
-            ctx.client.sendCommand(ctx.vin, "POWEROFF")
-            steps.add("下电完成")
+            ctx.client.sendCommand(ctx.vin, "CLOSEAIR")
+            steps.add("关空调(下电)完成")
         } catch (e: Exception) {
             steps.add("下电未确认")
-            ctx.log("POWEROFF 失败：${e.message}")
+            ctx.log("CLOSEAIR 失败：${e.message}")
         }
         Thread.sleep(700)
 

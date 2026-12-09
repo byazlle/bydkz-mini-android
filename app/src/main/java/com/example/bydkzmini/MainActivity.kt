@@ -88,9 +88,9 @@ private val BrandBlue = Color(0xFF1B6EF3)
 private val DeepNavy = Color(0xFF0E1D33)
 private val TextOnDark = Color(0xFFF4F7FC)
 private val TextOnDarkMuted = Color(0xFF9FB0C7)
-private val OkGreen = Color(0xFF19A974)
+internal val OkGreen = Color(0xFF19A974)
 
-private val AppScheme = lightColorScheme(
+internal val AppScheme = lightColorScheme(
     primary = BrandBlue,
     onPrimary = Color.White,
     primaryContainer = Color(0xFFE3EDFF),
@@ -1096,7 +1096,7 @@ private fun SettingsScreen(
             ) { Text("清除会话并重新登录") }
             HorizontalDivider()
             Text("日志文件：${AppLogger.logLocation()}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("版本 1.6.1（versionCode 7）· 单体 APK，无本地 HTTP", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("版本 1.6.2（versionCode 8）· 单体 APK，无本地 HTTP", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
                 "非官方协议 · 仅供个人研究 · 同账号登录会把官方 APP 挤下线，账号风控风险自行评估。",
                 fontSize = 12.sp,
