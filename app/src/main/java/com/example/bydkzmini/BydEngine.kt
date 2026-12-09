@@ -121,9 +121,17 @@ object BydEngine {
             resolvedVin = v
             prefs().edit().putString("vin", v).apply()
             AppLogger.log("APP", "配置验证通过：车辆 ${vehicles.size} 辆，VIN=$v")
+            // 顺手读一次车况：能读说明该账号对这台车有权限，240 会在这里暴露出来
+            val statusNote = try {
+                c.getRealtime(v)
+                "车况可读"
+            } catch (e: Exception) {
+                AppLogger.log("APP", "验证时车况读取失败：${humanize(e)}")
+                "车况失败：${humanize(e)}"
+            }
             linkedMapOf<String, Any?>(
                 "ret" to 200,
-                "msg" to "验证通过，共 ${vehicles.size} 辆车",
+                "msg" to "验证通过，共 ${vehicles.size} 辆车（${BydEngine.accountRole()}，$statusNote）",
                 "vin" to v,
                 "count" to vehicles.size,
             )
@@ -183,8 +191,30 @@ object BydEngine {
 
     // ---------- 执行 ----------
 
+    private fun sharedFlagKey(user: String) = "shared_" + user
+
+    /** 账号角色：车主账号 identifierType=0，授权账号必须 1，否则云端 240。学到的结果按账号记住。 */
+    fun accountRole(): String {
+        val user = loadConfig()?.username ?: return "未配置"
+        val p = prefs()
+        if (!p.contains(sharedFlagKey(user))) return "未判定"
+        return if (p.getBoolean(sharedFlagKey(user), false)) "授权账号" else "车主账号"
+    }
+
     private fun buildClient(config: BydConfig): BydClient {
-        val c = BydClient(config, store) { AppLogger.log("PROTOCOL", it) }
+        val c = BydClient(
+            config,
+            store,
+            log = { AppLogger.log("PROTOCOL", it) },
+            sharedAccount = prefs().getBoolean(sharedFlagKey(config.username), false),
+            onSharedDetected = { shared ->
+                prefs().edit().putBoolean(sharedFlagKey(config.username), shared).apply()
+                AppLogger.log(
+                    "PROTOCOL",
+                    "账号类型判定：${if (shared) "授权账号（identifierType=1）" else "车主账号（identifierType=0）"}",
+                )
+            },
+        )
         client = c
         clientCfg = config
         return c
@@ -281,8 +311,8 @@ object BydEngine {
         if (e is BydApiException) {
             return when (e.code) {
                 "240" ->
-                    "云端拒绝（code=240）：当前账号对这台车没有车主/远程控制权限。" +
-                        "请用车主账号登录，或在官方 APP 的「车辆授权」里给该账号开启远程控制（含控车密码）后重试。"
+                    "云端拒绝（code=240）：已按「${accountRole()}」标识请求，账号对这台车仍无远程控制权限。" +
+                        "请在官方 APP 里确认该账号的车辆授权包含「远程控制 / 控车密码」，或改用车主账号登录。"
                 "2" -> "云端繁忙（code=2），已自动重试仍失败，稍后再试。"
                 "283" -> "车辆需处于熄火状态才能远程关窗（code=283）。"
                 "22", "224", "226" -> "登录状态已失效（code=${e.code}），已尝试重新登录，请再试一次。"

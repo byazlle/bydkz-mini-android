@@ -103,7 +103,7 @@ app/src/main/java/com/example/bydkzmini/
 
 | code | 含义 | 处理 |
 | --- | --- | --- |
-| `240` | 该功能需要车主认证 | 当前登录账号对这台车没有车主/远程控制权限。用**车主账号**登录，或在官方 APP 的「车辆授权」里给该账号开启远程控制（含控车密码）。协议层无法绕过。 |
+| `240` | 该功能需要车主认证 | **授权（共享）账号的 `identifierType` 必须是 1，车主账号才是 0**（Xposed 抓包结论，见参考来源）。客户端遇到 240 会自动切换标识重试一次，并按账号记住结论，设置页会显示「车主账号 / 授权账号」。两个标识都被拒，才说明该账号在官方 APP 里没拿到远程控制授权。 |
 | `2` | 网络繁忙 | 自动重试一次；仍失败则稍后再点。连续快速点击也会触发。 |
 | `283` | 需熄火才能远程关窗 | 车辆熄火后再执行「一键关窗」。 |
 | `22/224/226` | 会话失效 | 自动重登录一次后重试。 |
@@ -144,6 +144,7 @@ app/src/main/java/com/example/bydkzmini/
 - https://github.com/ccrr56/Bydkz-Linux （后端协议、WBSK 表、指令映射）
 - https://github.com/Qcby/Bydkz （安卓 APP 功能集合与界面参考）
 - https://github.com/linguo2625469/BYD-re （WBSK / 登录协议逆向）
+- https://github.com/BeYourDreams/byd_china （国内版协议；`identifierType=1` 对应授权账号的抓包结论出自此处）
 - https://github.com/jkaberg/pyBYD （车控参数模型，MIT）
 
 比亚迪、BYD 等商标归各自所有者所有，本项目与比亚迪官方无关。

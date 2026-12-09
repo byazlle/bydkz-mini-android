@@ -688,7 +688,7 @@ private fun SettingsScreen(configVersion: Int, onConfigSaved: () -> Unit) {
                     Column(Modifier.weight(1f)) {
                         Text("已保存并验证", fontWeight = FontWeight.SemiBold)
                         Text(
-                            "${BydEngine.maskedAccount()} · VIN ${saved.vin.ifEmpty { "自动" }}",
+                            "${BydEngine.maskedAccount()} · ${BydEngine.accountRole()} · VIN ${saved.vin.ifEmpty { "自动" }}",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -834,7 +834,7 @@ private fun SettingsScreen(configVersion: Int, onConfigSaved: () -> Unit) {
             ) { Text("清除会话并重新登录") }
             HorizontalDivider()
             Text("日志文件：${AppLogger.logLocation()}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("版本 1.3.0（versionCode 3）· 单体 APK，无本地 HTTP", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("版本 1.4.0（versionCode 4）· 单体 APK，无本地 HTTP", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
                 "同账号登录会把官方 APP 挤下线；非官方协议有风控风险，自行评估。",
                 fontSize = 12.sp,

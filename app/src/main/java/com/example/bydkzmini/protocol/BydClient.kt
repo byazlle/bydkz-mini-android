@@ -16,9 +16,19 @@ class BydClient(
     private val cfg: BydConfig,
     private val store: SessionStore,
     private val log: (String) -> Unit = {},
+    sharedAccount: Boolean = false,
+    private val onSharedDetected: (Boolean) -> Unit = {},
 ) {
     private val transport = Transport(cfg)
     private var session: BydSession? = null
+
+    /**
+     * 授权/共享账号标志。
+     * 抓包结论（BeYourDreams/byd_china 的 Xposed 记录）：带 VIN 的请求，
+     * 车主账号 identifierType=0，被授权账号必须 =1，否则云端返回 code=240「该功能需要车主认证」。
+     */
+    var shared: Boolean = sharedAccount
+        private set
 
     fun startSession() {
         val stored = store.load()
@@ -89,11 +99,40 @@ class BydClient(
         return resp
     }
 
+    /**
+     * 发请求并解壳。若云端以 240（需要车主认证）拒绝，自动切到授权账号标识重试一次，
+     * 成功后把结论持久化，后续请求不再走弯路。
+     */
+    private fun send(
+        endpoint: String,
+        build: (Int?) -> Envelope.TokenEnvelope,
+    ): Pair<JsonObject, String> {
+        val env = build(if (shared) 1 else null)
+        return try {
+            checkCode(transport.postSecure(endpoint, env.outer), endpoint) to env.contentKey
+        } catch (e: BydApiException) {
+            if (e.code != "240") throw e
+            val alternate = if (shared) null else 1
+            log("云端返回 240（需要车主认证），改用 ${if (alternate == 1) "授权账号 identifierType=1" else "车主账号 identifierType=0"} 重试")
+            val retry = build(alternate)
+            try {
+                val result = checkCode(transport.postSecure(endpoint, retry.outer), endpoint) to retry.contentKey
+                shared = alternate == 1
+                onSharedDetected(shared)
+                result
+            } catch (e2: Exception) {
+                log("切换标识后仍失败：${e2.message}")
+                throw e
+            }
+        }
+    }
+
     fun getVehicles(): List<JsonObject> = withSession {
         val now = System.currentTimeMillis()
-        val env = Envelope.buildList(cfg, session!!, now)
-        val resp = checkCode(transport.postSecure("/app/auth/getAllListByUserId", env.outer), "/app/auth/getAllListByUserId")
-        val data = Json.parseObject(Crypto.aesDecryptUtf8(Json.str(resp["respondData"]), env.contentKey))
+        val (resp, key) = send("/app/auth/getAllListByUserId") { idType ->
+            Envelope.buildList(cfg, session!!, now, idType)
+        }
+        val data = Json.parseObject(Crypto.aesDecryptUtf8(Json.str(resp["respondData"]), key))
         val list = when (val v = data["diLinkAutoInfoList"]) {
             is List<*> -> v.filterIsInstance<Map<*, *>>().map { it as JsonObject }
             else -> listOf(data)
@@ -102,25 +141,18 @@ class BydClient(
     }
 
     fun getRealtime(vin: String): JsonObject = withSession {
-        var resp = checkCode(
-            transport.postSecure(
-                "/vehicleInfo/vehicle/vehicleRealTimeRequest",
-                Envelope.buildRealtime(cfg, session!!, vin, null, System.currentTimeMillis()).outer,
-            ),
-            "/vehicleInfo/vehicle/vehicleRealTimeRequest",
-        )
-        var env = Envelope.buildRealtime(cfg, session!!, vin, null, System.currentTimeMillis())
-        var info = Json.parseObject(Crypto.aesDecryptUtf8(Json.str(resp["respondData"]), env.contentKey))
+        val (resp, key) = send("/vehicleInfo/vehicle/vehicleRealTimeRequest") { idType ->
+            Envelope.buildRealtime(cfg, session!!, vin, null, System.currentTimeMillis(), idType)
+        }
+        var info = Json.parseObject(Crypto.aesDecryptUtf8(Json.str(resp["respondData"]), key))
         var serial = info["requestSerial"]?.toString()
         repeat(10) {
             if (ready(info)) return@withSession info
             Thread.sleep(1500)
-            env = Envelope.buildRealtime(cfg, session!!, vin, serial, System.currentTimeMillis())
-            resp = checkCode(
-                transport.postSecure("/vehicleInfo/vehicle/vehicleRealTimeResult", env.outer),
-                "/vehicleInfo/vehicle/vehicleRealTimeResult",
-            )
-            info = Json.parseObject(Crypto.aesDecryptUtf8(Json.str(resp["respondData"]), env.contentKey))
+            val (pollResp, pollKey) = send("/vehicleInfo/vehicle/vehicleRealTimeResult") { idType ->
+                Envelope.buildRealtime(cfg, session!!, vin, serial, System.currentTimeMillis(), idType)
+            }
+            info = Json.parseObject(Crypto.aesDecryptUtf8(Json.str(pollResp["respondData"]), pollKey))
             if (info["requestSerial"] != null) serial = info["requestSerial"].toString()
         }
         info
@@ -128,15 +160,19 @@ class BydClient(
 
     private fun ready(info: JsonObject): Boolean {
         if (Json.num(info["onlineState"]) == 2.0) return false
-        val tires = listOf("leftFrontTirepressure", "rightFrontTirepressure", "leftRearTirepressure", "rightRearTirepressure")
+        val tires = listOf(
+            "leftFrontTirepressure", "rightFrontTirepressure",
+            "leftRearTirepressure", "rightRearTirepressure",
+        )
         if (tires.any { Json.num(info[it]) > 0 }) return true
         return Json.num(info["time"]) > 0 || Json.num(info["enduranceMileage"]) > 0
     }
 
     fun getGps(vin: String): JsonObject = withSession {
-        val env = Envelope.buildGps(cfg, session!!, vin, System.currentTimeMillis())
-        val resp = checkCode(transport.postSecure("/vehicleInfo/gps/locationRequestService", env.outer), "/vehicleInfo/gps/locationRequestService")
-        Json.parseObject(Crypto.aesDecryptUtf8(Json.str(resp["respondData"]), env.contentKey))
+        val (resp, key) = send("/vehicleInfo/gps/locationRequestService") { idType ->
+            Envelope.buildGps(cfg, session!!, vin, System.currentTimeMillis(), idType)
+        }
+        Json.parseObject(Crypto.aesDecryptUtf8(Json.str(resp["respondData"]), key))
     }
 
     fun sendCommand(
@@ -149,16 +185,14 @@ class BydClient(
         var lastError: Exception? = null
         repeat(2) { attempt ->
             try {
-                val env = Envelope.buildControl(
-                    cfg, session!!, vin, commandType, Crypto.md5Hex(cfg.controlPin),
-                    controlParamsMap, autoType, System.currentTimeMillis(),
-                )
-                val resp = checkCode(
-                    transport.postSecure("/control/rc/remoteControl", env.outer),
-                    "/control/rc/remoteControl",
-                )
+                val (resp, key) = send("/control/rc/remoteControl") { idType ->
+                    Envelope.buildControl(
+                        cfg, session!!, vin, commandType, Crypto.md5Hex(cfg.controlPin),
+                        controlParamsMap, autoType, System.currentTimeMillis(), idType,
+                    )
+                }
                 return@sendCommand try {
-                    Json.parseObject(Crypto.aesDecryptUtf8(Json.str(resp["respondData"]), env.contentKey))
+                    Json.parseObject(Crypto.aesDecryptUtf8(Json.str(resp["respondData"]), key))
                 } catch (_: Exception) {
                     JsonObject()
                 }

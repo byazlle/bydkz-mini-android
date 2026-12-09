@@ -83,11 +83,18 @@ object Envelope {
         )
     }
 
-    fun buildTokenOuter(cfg: BydConfig, session: BydSession, inner: JsonObject, nowMs: Long): TokenEnvelope {
+    fun buildTokenOuter(
+        cfg: BydConfig,
+        session: BydSession,
+        inner: JsonObject,
+        nowMs: Long,
+        idTypeOverride: Int? = null,
+    ): TokenEnvelope {
         val contentKey = Crypto.md5Hex(session.encryToken)
         val signKey = Crypto.md5Hex(session.signToken)
         val encryData = Crypto.aesEncryptHex(Json.stringify(inner), contentKey)
-        val idType = if (inner["vin"] != null) 0 else 2
+        // 带 VIN 的请求默认 identifierType=0（车主）；授权/共享账号抓包实测必须用 1，否则云端返回 240。
+        val idType = if (inner["vin"] != null) (idTypeOverride ?: 0) else 2
         val identifier = session.superId.ifEmpty { session.userId }
         val signFields = linkedMapOf<String, Any?>()
         signFields.putAll(inner)
@@ -119,12 +126,19 @@ object Envelope {
         return TokenEnvelope(outer, contentKey)
     }
 
-    fun buildList(cfg: BydConfig, session: BydSession, nowMs: Long): TokenEnvelope {
+    fun buildList(cfg: BydConfig, session: BydSession, nowMs: Long, idTypeOverride: Int? = null): TokenEnvelope {
         val inner = buildInnerCN(cfg, nowMs, linkedMapOf("appUiName" to ""))
-        return buildTokenOuter(cfg, session, inner, nowMs)
+        return buildTokenOuter(cfg, session, inner, nowMs, idTypeOverride)
     }
 
-    fun buildRealtime(cfg: BydConfig, session: BydSession, vin: String, serial: String?, nowMs: Long): TokenEnvelope {
+    fun buildRealtime(
+        cfg: BydConfig,
+        session: BydSession,
+        vin: String,
+        serial: String?,
+        nowMs: Long,
+        idTypeOverride: Int? = null,
+    ): TokenEnvelope {
         val extra = linkedMapOf<String, Any?>(
             "energyType" to "0",
             "isAuto" to "0",
@@ -132,11 +146,17 @@ object Envelope {
             "vin" to vin,
         )
         if (serial != null) extra["requestSerial"] = serial
-        return buildTokenOuter(cfg, session, buildInnerCN(cfg, nowMs, extra), nowMs)
+        return buildTokenOuter(cfg, session, buildInnerCN(cfg, nowMs, extra), nowMs, idTypeOverride)
     }
 
-    fun buildGps(cfg: BydConfig, session: BydSession, vin: String, nowMs: Long): TokenEnvelope =
-        buildTokenOuter(cfg, session, buildInnerCN(cfg, nowMs, linkedMapOf("vin" to vin)), nowMs)
+    fun buildGps(
+        cfg: BydConfig,
+        session: BydSession,
+        vin: String,
+        nowMs: Long,
+        idTypeOverride: Int? = null,
+    ): TokenEnvelope =
+        buildTokenOuter(cfg, session, buildInnerCN(cfg, nowMs, linkedMapOf("vin" to vin)), nowMs, idTypeOverride)
 
     fun buildControl(
         cfg: BydConfig,
@@ -147,6 +167,7 @@ object Envelope {
         controlParamsMap: String?,
         autoType: String?,
         nowMs: Long,
+        idTypeOverride: Int? = null,
     ): TokenEnvelope {
         val extra = linkedMapOf<String, Any?>(
             "vin" to vin,
@@ -158,6 +179,6 @@ object Envelope {
         )
         if (controlParamsMap != null) extra["controlParamsMap"] = controlParamsMap
         if (autoType != null) extra["autoType"] = autoType
-        return buildTokenOuter(cfg, session, buildInnerCN(cfg, nowMs, extra), nowMs)
+        return buildTokenOuter(cfg, session, buildInnerCN(cfg, nowMs, extra), nowMs, idTypeOverride)
     }
 }
