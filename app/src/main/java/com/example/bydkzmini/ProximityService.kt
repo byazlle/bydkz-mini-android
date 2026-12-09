@@ -128,7 +128,7 @@ class ProximityService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL)
             .setContentTitle("近场感应运行中")
-            .setContentText("靠近解锁，远离上锁，指令直连 Termux")
+            .setContentText("靠近解锁，远离上锁，指令直连内置协议栈")
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setContentIntent(pi)
             .build()
@@ -141,6 +141,7 @@ class ProximityService : Service() {
         const val KEY_COOLDOWN = "cooldown_ms"
         const val KEY_UNLOCK_CMD = "unlock_cmd"
         const val KEY_BOUND_DEVICE = "bound_device"
+        const val KEY_ENABLED = "proximity_enabled"
         private const val CHANNEL = "byd_mini_channel"
     }
 }

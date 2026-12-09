@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.example.bydkzmini.protocol.BydApiException
 import com.example.bydkzmini.protocol.BydClient
 import com.example.bydkzmini.protocol.BydConfig
 import com.example.bydkzmini.protocol.BydSession
@@ -16,28 +17,40 @@ import org.json.JSONObject
 
 /** 应用内业务内核：同进程直接调用，不监听端口、不经过 HTTP。 */
 object BydEngine {
+    private const val SECURE_PREFS = "bydmini_secure"
+    private const val STATUS_PREFS = "bydmini_status"
+    private const val READ_ONLY_IDS = setOf("ssck", "ssck1", "gps", "cxwz", "cxwz1")
+
     private var appContext: Context? = null
+    private var securePrefs: SharedPreferences? = null
     private var client: BydClient? = null
-    private var cfg: BydConfig? = null
-    private var vin: String = ""
+    private var clientCfg: BydConfig? = null
+    private var resolvedVin: String = ""
+    private var lastCommandAt = 0L
 
     fun init(context: Context) {
         appContext = context.applicationContext
     }
 
+    private fun ctx(): Context = appContext ?: throw IllegalStateException("BydEngine 未初始化")
+
     private fun prefs(): SharedPreferences {
-        val ctx = appContext ?: throw IllegalStateException("BydEngine 未初始化")
-        val masterKey = MasterKey.Builder(ctx)
+        securePrefs?.let { return it }
+        val masterKey = MasterKey.Builder(ctx())
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
             .build()
-        return EncryptedSharedPreferences.create(
-            ctx,
-            "bydmini_secure",
+        val created = EncryptedSharedPreferences.create(
+            ctx(),
+            SECURE_PREFS,
             masterKey,
             EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
         )
+        securePrefs = created
+        return created
     }
+
+    // ---------- 配置 ----------
 
     fun loadConfig(): BydConfig? {
         val p = prefs()
@@ -53,15 +66,75 @@ object BydEngine {
         )
     }
 
-    fun saveConfig(username: String, password: String, pin: String, vin: String = "") {
-        prefs().edit()
+    fun isConfigured(): Boolean = loadConfig() != null
+
+    fun maskedAccount(): String {
+        val name = loadConfig()?.username ?: return "未配置"
+        return if (name.length >= 7) "${name.take(3)}****${name.takeLast(4)}" else name
+    }
+
+    /**
+     * 保存配置。账号变了就丢弃旧会话，避免拿上一个人的 token 去打云端（这是之前 240 的诱因之一）。
+     * 无论是否变化，都重建客户端并清空 VIN 缓存，确保新 PIN / 新密码立即生效。
+     */
+    private fun persist(username: String, password: String, pin: String, vin: String) {
+        val p = prefs()
+        val oldUser = p.getString("username", "") ?: ""
+        val changed = oldUser != username.trim()
+        p.edit()
             .putString("username", username.trim())
             .putString("password", password)
             .putString("controlPin", pin.trim())
             .putString("vin", vin.trim())
             .apply()
+        if (changed) {
+            AppLogger.log("APP", "账号已变更（$oldUser → ${username.trim().take(3)}****），清空旧会话")
+            store.clear()
+        }
         client = null
+        clientCfg = null
+        resolvedVin = ""
     }
+
+    fun saveConfig(username: String, password: String, pin: String, vin: String = "") {
+        persist(username, password, pin, vin)
+    }
+
+    /**
+     * 设置页的「保存并测试」：保存后立刻跑一次真实登录 + 车辆列表，
+     * 成功才把 VIN 落盘并返回 ret=200，失败把云端原文带回去。
+     */
+    fun testConfig(username: String, password: String, pin: String, vin: String): JsonObject {
+        val user = username.trim()
+        if (user.isEmpty() || password.isEmpty() || pin.trim().length < 4) {
+            return linkedMapOf("ret" to 400, "msg" to "请填写手机号、登录密码和控车 PIN（至少 4 位）")
+        }
+        persist(user, password, pin, vin)
+        val config = loadConfig() ?: return linkedMapOf("ret" to 400, "msg" to "配置写入失败")
+        return try {
+            val c = buildClient(config)
+            val vehicles = c.getVehicles()
+            val v = config.vin.ifEmpty { vehicles.firstOrNull()?.get("vin")?.toString() ?: "" }
+            if (v.isEmpty()) {
+                return linkedMapOf("ret" to 500, "msg" to "登录成功，但账号下没有可用车辆")
+            }
+            resolvedVin = v
+            prefs().edit().putString("vin", v).apply()
+            AppLogger.log("APP", "配置验证通过：车辆 ${vehicles.size} 辆，VIN=$v")
+            linkedMapOf<String, Any?>(
+                "ret" to 200,
+                "msg" to "验证通过，共 ${vehicles.size} 辆车",
+                "vin" to v,
+                "count" to vehicles.size,
+            )
+        } catch (e: Exception) {
+            val msg = humanize(e)
+            AppLogger.log("APP", "配置验证失败：$msg")
+            linkedMapOf("ret" to 500, "msg" to msg)
+        }
+    }
+
+    // ---------- 会话存储 ----------
 
     private val store = object : SessionStore {
         override fun load(): StoredSession? {
@@ -70,8 +143,12 @@ object BydEngine {
             val encryToken = p.getString("encryToken", null) ?: return null
             val userId = p.getString("userId", null) ?: return null
             val cookiesRaw = p.getString("cookies", "{}") ?: "{}"
-            val cookies = JSONObject(cookiesRaw).let { obj ->
-                obj.keys().asSequence().associate { it to obj.getString(it) }
+            val cookies = try {
+                JSONObject(cookiesRaw).let { obj ->
+                    obj.keys().asSequence().associateWith { obj.optString(it) }
+                }
+            } catch (_: Exception) {
+                emptyMap()
             }
             return StoredSession(
                 BydSession(
@@ -104,38 +181,111 @@ object BydEngine {
         }
     }
 
-    private var lastCommandAt = 0L
+    // ---------- 执行 ----------
+
+    private fun buildClient(config: BydConfig): BydClient {
+        val c = BydClient(config, store) { AppLogger.log("PROTOCOL", it) }
+        client = c
+        clientCfg = config
+        return c
+    }
+
+    private fun obtainClient(config: BydConfig): BydClient {
+        client?.let { existing ->
+            if (clientCfg == config) return existing
+        }
+        AppLogger.log("PROTOCOL", "创建客户端并准备会话")
+        val c = buildClient(config)
+        c.startSession()
+        val vehicles = c.getVehicles()
+        val vin = config.vin.ifEmpty { vehicles.firstOrNull()?.get("vin")?.toString() ?: "" }
+        if (vin.isEmpty()) throw RuntimeException("账号下未查询到车辆")
+        resolvedVin = vin
+        AppLogger.log("PROTOCOL", "车辆列表 ${vehicles.size} 辆，使用 VIN=$vin")
+        return c
+    }
 
     @Synchronized
     fun execute(id: String): JsonObject {
-        val now = System.currentTimeMillis()
-        if (now - lastCommandAt < 1200) {
-            return linkedMapOf("ret" to 429, "msg" to "操作过快，请 1 秒后再试")
+        val config = loadConfig()
+            ?: return linkedMapOf("ret" to 400, "msg" to "请先在「设置」里填写账号、密码和控车 PIN")
+        if (id !in READ_ONLY_IDS) {
+            val now = System.currentTimeMillis()
+            if (now - lastCommandAt < 1200) {
+                return linkedMapOf("ret" to 429, "msg" to "操作过快，请 1 秒后再试")
+            }
+            lastCommandAt = now
         }
-        lastCommandAt = now
-        val config = cfg ?: loadConfig() ?: return linkedMapOf("ret" to 500, "msg" to "请先在设置里填写账号、密码和控车 PIN")
-        if (client == null) {
-            cfg = config
-            client = BydClient(config, store) { AppLogger.log("PROTOCOL", it) }
-            client!!.startSession()
-            val vehicles = client!!.getVehicles()
-            vin = config.vin.ifEmpty { vehicles.firstOrNull()?.get("vin")?.toString() ?: "" }
-            if (vin.isEmpty()) throw IllegalStateException("账号下未查询到车辆")
+        return try {
+            val c = obtainClient(config)
+            val vin = resolvedVin
+            val context = Mappings.Context(
+                cfg = config,
+                client = c,
+                vin = vin,
+                getStatus = { c.getRealtime(vin) },
+                getGps = { c.getGps(vin) },
+                log = { AppLogger.log("DISPATCH", it) },
+            )
+            AppLogger.log("ENGINE", "下发指令 id=$id vin=$vin")
+            val result = Mappings.dispatch(id, context)
+            if (id in READ_ONLY_IDS) cacheStatus(result)
+            result
+        } catch (e: Exception) {
+            val msg = humanize(e)
+            AppLogger.log("ENGINE", "指令 $id 失败：$msg")
+            linkedMapOf("ret" to 500, "msg" to msg)
         }
-        val ctx = Mappings.Context(
-            cfg = config,
-            client = client!!,
-            vin = vin,
-            getStatus = { client!!.getRealtime(vin) },
-            getGps = { client!!.getGps(vin) },
-            log = { AppLogger.log("DISPATCH", it) },
-        )
-        AppLogger.log("ENGINE", "下发指令 id=$id vin=$vin")
-        return Mappings.dispatch(id, ctx)
+    }
+
+    /** 只刷车况，供首页卡片使用。 */
+    fun refreshStatus(): JsonObject = execute("ssck")
+
+    fun cachedStatus(): JsonObject? {
+        val p = ctx().getSharedPreferences(STATUS_PREFS, Context.MODE_PRIVATE)
+        val raw = p.getString("last", null) ?: return null
+        return try {
+            Json.parseObject(raw)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun cachedStatusTime(): Long =
+        ctx().getSharedPreferences(STATUS_PREFS, Context.MODE_PRIVATE).getLong("ts", 0L)
+
+    private fun cacheStatus(result: JsonObject) {
+        if (result["ret"]?.toString() != "200") return
+        try {
+            ctx().getSharedPreferences(STATUS_PREFS, Context.MODE_PRIVATE).edit()
+                .putString("last", Json.stringify(result))
+                .putLong("ts", System.currentTimeMillis())
+                .apply()
+        } catch (_: Exception) {
+        }
     }
 
     fun resetSession() {
         client = null
+        clientCfg = null
+        resolvedVin = ""
         store.clear()
+        AppLogger.log("APP", "本地会话已清除")
+    }
+
+    /** 把云端原始错误翻译成人能看懂的话。 */
+    private fun humanize(e: Exception): String {
+        if (e is BydApiException) {
+            return when (e.code) {
+                "240" ->
+                    "云端拒绝（code=240）：当前账号对这台车没有车主/远程控制权限。" +
+                        "请用车主账号登录，或在官方 APP 的「车辆授权」里给该账号开启远程控制（含控车密码）后重试。"
+                "2" -> "云端繁忙（code=2），已自动重试仍失败，稍后再试。"
+                "283" -> "车辆需处于熄火状态才能远程关窗（code=283）。"
+                "22", "224", "226" -> "登录状态已失效（code=${e.code}），已尝试重新登录，请再试一次。"
+                else -> e.message ?: "云端返回 code=${e.code}"
+            }
+        }
+        return e.message ?: e.toString()
     }
 }

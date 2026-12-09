@@ -53,8 +53,11 @@ class BydClient(
         }
         session = BydSession(userId, superId, signToken, encryToken, now)
         store.save(StoredSession(session!!, transport.exportCookies()))
-        log("登录成功（注意：会踢手机官方 APP）")
+        log("登录成功 userId=${mask(userId)} superId=${if (superId.isEmpty()) "无" else mask(superId)}（注意：会踢手机官方 APP）")
     }
+
+    private fun mask(v: String): String =
+        if (v.length <= 4) "****" else "${v.take(2)}****${v.takeLast(2)}"
 
     private fun ensureSession() {
         if (session == null) login()

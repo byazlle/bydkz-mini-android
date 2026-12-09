@@ -29,22 +29,30 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Generate CI keystore
+      # 固定签名：从仓库 Secret 还原 keystore，版本升级后可直接覆盖安装，不需要卸载。
+      - name: Restore signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
         run: |
-          keytool -genkeypair -v \
-            -keystore "$RUNNER_TEMP/bydkz-mini.jks" \
-            -alias bydkzmini \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass bydkzmini2026 -keypass bydkzmini2026 \
-            -dname "CN=bydkz-mini"
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "缺少 KEYSTORE_B64 secret，已中止（不允许使用随机签名）" >&2
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/bydkz-mini.p12"
+          ls -l "$RUNNER_TEMP/bydkz-mini.p12"
 
       - name: Build signed APK
         run: gradle assembleRelease --no-daemon --stacktrace
         env:
-          KEYSTORE_FILE: ${{ runner.temp }}/bydkz-mini.jks
-          KEYSTORE_PASSWORD: bydkzmini2026
-          KEY_PASSWORD: bydkzmini2026
-          KEYSTORE_ALIAS: bydkzmini
+          KEYSTORE_FILE: ${{ runner.temp }}/bydkz-mini.p12
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_ALIAS: ${{ secrets.KEYSTORE_ALIAS }}
+
+      - name: Verify signature
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk)
+          "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner" verify --print-certs "$APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
