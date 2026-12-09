@@ -1,0 +1,129 @@
+# Bydkz Mini
+
+**影响端范围：仅 Android。**
+
+单体 APK 车控应用：前端 UI 与业务服务在**同一进程**内运行，不监听端口、不使用 `127.0.0.1`、不使用局域网 IP、不依赖 Termux 或任何外部服务端。
+
+---
+
+## 1. 它是什么
+
+| 角色 | 来源 | 处理方式 |
+| --- | --- | --- |
+| 业务后端 | `ccrr56/Bydkz-Linux` | Node.js 协议栈完整移植为 Kotlin，同进程直接函数调用 |
+| 前端参考 | `Qcby/Bydkz` 的 APK | 参考功能集合与交互文案，UI 用 Jetpack Compose 重写，不复制其 DEX/资源 |
+| 协议基础 | `linguo2625469/BYD-re`、`jkaberg/pyBYD` | 间接引用，WBSK 表与指令结构来自 Bydkz-Linux 中的实现 |
+
+后端到比亚迪云端仍然走 HTTPS（`dilinksuperappserver-cn.byd.auto`）。这是远程控车的必要链路，**不属于** APP 与业务服务之间的本地 HTTP 调用。
+
+---
+
+## 2. 架构
+
+```
+┌─ 同一个 Android 进程 ─────────────────────────────┐
+│  MainActivity (Compose)                            │
+│      │ 同进程函数调用                              │
+│      ▼                                             │
+│  BydEngine ── Mappings ── BydClient ── Envelope    │
+│      │                        │        └─ Wbsk     │
+│      │                        └─ Transport(HTTPS)  │
+│  ProximityService (BLE RSSI ──► BydEngine)         │
+│  AppLogger ──► Download/BydkzMini/bydkz-mini.log   │
+└────────────────────────────────────────────────────┘
+              │
+              ▼ HTTPS
+      比亚迪云端（国内版协议）
+```
+
+关键点：
+- 前端调后端是 `BydEngine.execute(id)`，不是 HTTP 请求。
+- 没有 `ServerSocket`、没有 `HttpServer`、没有 `api_host` 配置。
+- 账号、密码、控车 PIN、token/cookie 存在 `EncryptedSharedPreferences`（MasterKey / Android Keystore）。
+
+---
+
+## 3. 目录
+
+```
+app/src/main/java/com/example/bydkzmini/
+├── MainActivity.kt          界面、账号配置、车控按钮
+├── ProximityService.kt       BLE 近场前台服务
+├── BydEngine.kt              进程内业务内核、安全存储
+├── AppLogger.kt              文件日志与崩溃捕获
+└── protocol/
+    ├── Json.kt               保序 JSON 序列化/解析
+    ├── Crypto.kt             MD5/SHA1Mixed/SHA256/AES-CBC
+    ├── BydConfig.kt          协议设备参数
+    ├── BydSession.kt         会话模型
+    ├── WbskTables.kt         WBSK 白盒 AES 表（16 张）
+    ├── Wbsk.kt               两层信封加解密
+    ├── Envelope.kt           登录/车况/GPS/控车信封构造
+    ├── Transport.kt          HTTPS POST + Cookie + 解壳
+    ├── BydClient.kt          登录/会话恢复/车辆/车况/指令
+    ├── Commands.kt           指令表与参数模型
+    └── Mappings.kt           id → 云端指令分发、状态字段映射
+```
+
+---
+
+## 4. 构建
+
+### GitHub Actions（推荐）
+1. 推送到 `main` 或手动触发 `workflow_dispatch`。
+2. `.github/workflows/build.yml` 会：
+   - 装 JDK 17 + Android SDK + Gradle 8.9；
+   - 生成 CI 签名 keystore；
+   - 执行 `gradle assembleRelease`；
+   - 上传 `bydkz-mini-release` artifact，里面有 `app-release.apk`。
+
+### 本地
+用 Android Studio 打开目录，JDK 17，Gradle 8.9，AGP 8.7.3。需要签名时在环境变量里给：
+`KEYSTORE_FILE`、`KEYSTORE_PASSWORD`、`KEYSTORE_ALIAS`、`KEY_PASSWORD`。
+
+---
+
+## 5. 使用
+
+1. 安装 APK。
+2. 授权：位置（Android 12 以下）、附近设备、通知（Android 13+）。Android 9 以下还需存储权限用于写日志。
+3. 在「账号配置」填手机号、登录密码、6 位控车 PIN，可选 VIN，点保存。
+4. 点车控按钮使用；首次会登录比亚迪云端（可能把官方 APP 踢下线一次）。
+5. 打开「近场感应」开关：靠近解锁、远离上锁；阈值和冷却可在界面调整。
+
+---
+
+## 6. 日志
+
+**位置：手机内部存储 `Download/BydkzMini/bydkz-mini.log`**（应用界面也会显示该路径）。
+
+记录内容：
+- 应用启动、日志系统初始化；
+- 账号配置保存（手机号只记前 3 位）；
+- 每个车控按钮点击、指令 id、返回结果或失败原因；
+- 协议层登录/会话恢复/重登提示；
+- BLE 触发解锁/锁车的时间、设备名、RSSI；
+- 未捕获异常的完整堆栈（`CRASH` 标签）。
+
+日志不记录密码、PIN、token、cookie 明文。
+
+---
+
+## 7. 已知限制与风险
+
+- 项目基于非官方协议逆向，**仅供个人学习研究**，账号风控、车辆安全等风险自负。
+- 与官方 APP 同账号会互踢：协议单会话机制所致。
+- 目前**未做真机验证**，WBSK 移植与信封字段顺序仅按源码逐行对照，需用户用自己的账号/车辆实测。
+- 蓝牙只做 RSSI 距离感知，指令仍走云端；手机离开网络时无法控车。
+- `minSdk 24`，`targetSdk 35`。
+
+---
+
+## 8. 参考来源
+
+- https://github.com/ccrr56/Bydkz-Linux （后端协议、WBSK 表、指令映射）
+- https://github.com/Qcby/Bydkz （安卓 APP 功能集合与界面参考）
+- https://github.com/linguo2625469/BYD-re （WBSK / 登录协议逆向）
+- https://github.com/jkaberg/pyBYD （车控参数模型，MIT）
+
+比亚迪、BYD 等商标归各自所有者所有，本项目与比亚迪官方无关。
