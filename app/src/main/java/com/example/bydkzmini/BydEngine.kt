@@ -10,6 +10,7 @@ import com.example.bydkzmini.protocol.BydSession
 import com.example.bydkzmini.protocol.Json
 import com.example.bydkzmini.protocol.JsonObject
 import com.example.bydkzmini.protocol.Mappings
+import com.example.bydkzmini.protocol.SessionStore
 import com.example.bydkzmini.protocol.StoredSession
 import org.json.JSONObject
 
@@ -62,7 +63,7 @@ object BydEngine {
         client = null
     }
 
-    private val store = object : StoredSession {
+    private val store = object : SessionStore {
         override fun load(): StoredSession? {
             val p = prefs()
             val signToken = p.getString("signToken", null) ?: return null

@@ -14,7 +14,7 @@ object Commands {
 
     val BYD_COMMANDS: Map<String, CmdDef> = linkedMapOf(
         "jscm" to CmdDef("解锁车门", "OPENDOOR"),
-        "jssd" to CmdDef("解锁上电", "OPENDOOR", "1") { linkedMapOf("autoType" to "1") },
+        "jssd" to CmdDef("解锁上电", "OPENDOOR", "1", params = { linkedMapOf("autoType" to "1") }),
         "sdcm" to CmdDef("锁定车辆", "LOCKDOOR"),
         "ktgb" to CmdDef("关闭空调", "CLOSEAIR"),
         "gbcc" to CmdDef("关闭全车车窗", "CLOSEWINDOW"),

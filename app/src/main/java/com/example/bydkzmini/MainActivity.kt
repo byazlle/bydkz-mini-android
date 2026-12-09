@@ -105,10 +105,12 @@ fun MainScreen() {
                 val result = BydEngine.execute(id)
                 val msg = result["msg"]?.toString() ?: result.toString()
                 AppLogger.log("UI", "$label 返回：$msg")
-                context.runOnUiThread { Toast.makeText(context, "$label：$msg", Toast.LENGTH_SHORT).show() }
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    Toast.makeText(context, "$label：$msg", Toast.LENGTH_SHORT).show()
+                }
             } catch (e: Exception) {
                 AppLogger.log("UI", "$label 失败：${e.message}")
-                context.runOnUiThread {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
                     Toast.makeText(context, "$label 失败：${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
