@@ -15,6 +15,8 @@ object Mappings {
         "lessOneMin", "chargingSystem", "bookingChargeState",
         // 行车与空调补充
         "powerGear", "speed", "connectState", "tempInCar", "mainSettingTempNew",
+        "mainSettingTemp", "cycleMode", "airRunState", "airConditioningState", "acState",
+        "windLevel", "windLevelStatus", "frontCover",
     )
 
     class Context(
@@ -68,10 +70,51 @@ object Mappings {
         return known.all { it == 2.0 }
     }
 
+    /**
+     * 一键锁车：关窗 → 下电 → 锁车。
+     * 下电（POWEROFF）在当前已知协议里没有可靠指令，失败只记录不中断，保证锁车一定执行。
+     */
+    private fun lockDownAll(ctx: Context): JsonObject {
+        val steps = mutableListOf<String>()
+        var locked = false
+
+        try {
+            ctx.client.sendCommand(ctx.vin, "CLOSEWINDOW")
+            steps.add("关窗完成")
+        } catch (e: Exception) {
+            steps.add("关窗失败(${e.message?.take(30)})")
+        }
+        Thread.sleep(700)
+
+        try {
+            ctx.client.sendCommand(ctx.vin, "POWEROFF")
+            steps.add("下电完成")
+        } catch (e: Exception) {
+            steps.add("下电未确认")
+            ctx.log("POWEROFF 失败：${e.message}")
+        }
+        Thread.sleep(700)
+
+        try {
+            ctx.client.sendCommand(ctx.vin, "LOCKDOOR")
+            steps.add("锁车完成")
+            locked = true
+        } catch (e: Exception) {
+            steps.add("锁车失败(${e.message?.take(30)})")
+        }
+
+        ctx.refreshAfterCommand()
+        return linkedMapOf(
+            "ret" to if (locked) 200 else 500,
+            "msg" to steps.joinToString("，"),
+        )
+    }
+
     fun dispatch(id: String, ctx: Context): JsonObject {
         when (id) {
             "ssck", "ssck1" -> return statusJson(ctx.getStatus())
             "gps", "cxwz", "cxwz1" -> return gpsJson(ctx.getGps())
+            "yssc" -> return lockDownAll(ctx)
         }
         val smart = Commands.SMART_COMMANDS[id]
         if (smart != null) {

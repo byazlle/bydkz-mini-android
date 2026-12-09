@@ -56,6 +56,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.lightColorScheme
@@ -68,6 +69,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -102,14 +104,156 @@ private val AppScheme = lightColorScheme(
     error = Color(0xFFD14343),
 )
 
-/** 数字等宽，避免刷新时数值跳动 */
 private val NumStyle = TextStyle(fontFeatureSettings = "tnum")
+
+// ---------- 指令目录与常用功能配置 ----------
+
+private data class CmdItem(val id: String, val label: String, val icon: ImageVector? = null)
+
+private val ALL_COMMANDS: List<CmdItem> = listOf(
+    CmdItem("jscm", "解锁", Icons.Filled.LockOpen),
+    CmdItem("sdcm", "上锁", Icons.Filled.Lock),
+    CmdItem("yssc", "一键锁车"),
+    CmdItem("gbcc", "关全车窗"),
+    CmdItem("cctq", "车窗透气"),
+    CmdItem("hbxk", "开后备箱", Icons.Filled.Luggage),
+    CmdItem("hbxg", "关后备箱"),
+    CmdItem("clsd", "闪灯"),
+    CmdItem("sdmd", "鸣笛寻车"),
+    CmdItem("jssd", "解锁上电"),
+    CmdItem("znpd", "智能解锁"),
+    CmdItem("znpds", "智能上电"),
+    CmdItem("ktdk9", "开空调", Icons.Filled.AcUnit),
+    CmdItem("ktgb", "关空调"),
+    CmdItem("ztfk", "主驾通风"),
+    CmdItem("ztfg", "关主驾通风"),
+    CmdItem("zjrk", "主驾加热"),
+    CmdItem("zjrg", "关主驾加热"),
+    CmdItem("ftfk", "副驾通风"),
+    CmdItem("ftfg", "关副驾通风"),
+    CmdItem("fjrk", "副驾加热"),
+    CmdItem("fjrg", "关副驾加热"),
+    CmdItem("ssck", "刷新车况"),
+    CmdItem("gps", "定位"),
+)
+
+internal fun labelOf(id: String): String = ALL_COMMANDS.firstOrNull { it.id == id }?.label ?: id
+private fun iconOf(id: String): ImageVector =
+    ALL_COMMANDS.firstOrNull { it.id == id }?.icon ?: Icons.Filled.DirectionsCar
+
+private const val DEFAULT_QUICK = "jscm,sdcm,gbcc,yssc"
+private const val MAX_QUICK = 6
+
+private fun readQuick(context: Context): List<String> {
+    val raw = context.getSharedPreferences(ProximityService.PREFS, Context.MODE_PRIVATE)
+        .getString("quick_actions", DEFAULT_QUICK) ?: DEFAULT_QUICK
+    val list = raw.split(",").filter { it.isNotBlank() && ALL_COMMANDS.any { c -> c.id == it } }
+    return if (list.isEmpty()) DEFAULT_QUICK.split(",") else list
+}
+
+private fun writeQuick(context: Context, list: List<String>) {
+    context.getSharedPreferences(ProximityService.PREFS, Context.MODE_PRIVATE)
+        .edit().putString("quick_actions", list.joinToString(",")).apply()
+}
+
+// ---------- 数据解析 ----------
+
+private fun num(o: JsonObject?, key: String): Double? = o?.get(key)?.toString()?.toDoubleOrNull()
+
+private fun txt(o: JsonObject?, key: String): String {
+    val v = o?.get(key)?.toString() ?: return "--"
+    return if (v.isBlank() || v == "null" || v == "[]") "--" else v
+}
+
+/** 车门锁：0=不可用、1=未上锁、2=已上锁 */
+private fun lockState(o: JsonObject?): Boolean? {
+    val keys = listOf("leftFrontDoorLock", "rightFrontDoorLock", "leftRearDoorLock", "rightRearDoorLock")
+    val known = keys.mapNotNull { num(o, it) }.filter { it != 0.0 }
+    if (known.isEmpty()) return null
+    return known.all { it == 2.0 }
+}
+
+/** 车窗/天窗：1=关闭、2=打开 */
+private fun windowText(o: JsonObject?, key: String): String = when (num(o, key)) {
+    1.0 -> "关闭"
+    2.0 -> "打开"
+    else -> "--"
+}
+
+/** 车门/后备箱/前舱盖：0=关闭、1=打开 */
+private fun openText(o: JsonObject?, key: String): String = when (num(o, key)) {
+    1.0 -> "打开"
+    0.0 -> "关闭"
+    else -> "--"
+}
+
+private fun windowsOpen(o: JsonObject?): Int =
+    listOf("leftFrontWindow", "rightFrontWindow", "leftRearWindow", "rightRearWindow")
+        .count { num(o, it) == 2.0 }
+
+private fun fmtTime(ts: Long): String =
+    if (ts <= 0) "--" else SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(ts))
+
+private class ChargeInfo(
+    val charging: Boolean,
+    val powerKw: Double?,
+    val timeToFull: String?,
+)
+
+/**
+ * 充电状态：chargeState/chargingState 中 1=充电中。
+ * 剩余时间优先 remainingHours/remainingMinutes，其次 fullHour/fullMinute；
+ * 全为 0 视为无效，不再误报「不足 1 分钟」。
+ */
+private fun chargeInfo(o: JsonObject?): ChargeInfo {
+    val state = num(o, "chargeState") ?: num(o, "chargingState")
+    val rate = num(o, "rate")
+    val powerRaw = o?.get("chargingPower")?.toString()?.toDoubleOrNull()
+    val power = when {
+        rate != null && rate > 0 -> rate
+        powerRaw != null && powerRaw > 0 -> powerRaw
+        else -> null
+    }
+    val rh = num(o, "remainingHours")?.toInt()?.takeIf { it > 0 }
+    val rm = num(o, "remainingMinutes")?.toInt()?.takeIf { it in 1..59 }
+    val fh = num(o, "fullHour")?.toInt()?.takeIf { it > 0 }
+    val fm = num(o, "fullMinute")?.toInt()?.takeIf { it in 1..59 }
+
+    val time = when {
+        rh != null || rm != null -> {
+            val h = rh ?: 0
+            val m = rm ?: 0
+            if (h > 0) "$h 小时 $m 分" else "$m 分钟"
+        }
+        fh != null || fm != null -> {
+            val h = fh ?: 0
+            val m = fm ?: 0
+            if (h > 0) "$h 小时 $m 分" else "$m 分钟"
+        }
+        num(o, "lessOneMin") == 1.0 -> "不足 1 分钟"
+        else -> null
+    }
+    return ChargeInfo(state == 1.0, power, time)
+}
+
+/** 空调开关：优先 airConditioningState / acState */
+private fun acPower(o: JsonObject?): String {
+    val v = num(o, "airConditioningState") ?: num(o, "acState")
+    return when (v) {
+        1.0 -> "开启"
+        0.0 -> "关闭"
+        else -> "--"
+    }
+}
+
+// ---------- 主界面 ----------
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppLogger.init(this)
         BydEngine.init(this)
+        Shortcuts.sync(this, readQuick(this))
 
         val permissions = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -137,98 +281,19 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-// ---------- 数据解析 ----------
-
-private fun num(o: JsonObject?, key: String): Double? = o?.get(key)?.toString()?.toDoubleOrNull()
-
-private fun txt(o: JsonObject?, key: String): String {
-    val v = o?.get(key)?.toString() ?: return "--"
-    return if (v.isBlank() || v == "null" || v == "[]") "--" else v
-}
-
-/** 车门锁：0=不可用、1=未上锁、2=已上锁（LockState 枚举） */
-private fun lockState(o: JsonObject?): Boolean? {
-    val keys = listOf("leftFrontDoorLock", "rightFrontDoorLock", "leftRearDoorLock", "rightRearDoorLock")
-    val known = keys.mapNotNull { num(o, it) }.filter { it != 0.0 }
-    if (known.isEmpty()) return null
-    return known.all { it == 2.0 }
-}
-
-/** 车窗：1=关闭、2=打开（WindowState 枚举） */
-private fun windowsOpen(o: JsonObject?): Int =
-    listOf("leftFrontWindow", "rightFrontWindow", "leftRearWindow", "rightRearWindow")
-        .count { num(o, it) == 2.0 }
-
-private fun fmtTime(ts: Long): String =
-    if (ts <= 0) "--" else SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(ts))
-
-private class ChargeInfo(
-    val charging: Boolean,
-    val power: String?,
-    val fullHours: Int?,
-    val fullMinutes: Int?,
-    val remainHours: Int?,
-    val remainMinutes: Int?,
-) {
-    val timeToFull: String?
-        get() {
-            val h = fullHours ?: remainHours
-            val m = fullMinutes ?: remainMinutes
-            if (h == null && m == null) return null
-            val hh = h ?: 0
-            val mm = m ?: 0
-            if (hh <= 0 && mm <= 0) return "不足 1 分钟"
-            return if (hh > 0) "$hh 小时 $mm 分" else "$mm 分钟"
-        }
-}
-
-/** 充电：chargeState/chargingState 中 1=充电中（ChargingState 枚举） */
-private fun chargeInfo(o: JsonObject?): ChargeInfo {
-    val state = num(o, "chargeState") ?: num(o, "chargingState")
-    val powerRaw = o?.get("chargingPower")?.toString()
-    val rate = num(o, "rate")
-    val power = when {
-        powerRaw != null && powerRaw != "null" && powerRaw.toDoubleOrNull() != null -> powerRaw
-        rate != null && rate > 0 -> String.format(Locale.US, "%.1f", rate)
-        else -> null
-    }
-    fun part(key: String): Int? = num(o, key)?.toInt()?.takeIf { it >= 0 }
-    return ChargeInfo(
-        charging = state == 1.0,
-        power = power,
-        fullHours = part("fullHour"),
-        fullMinutes = part("fullMinute"),
-        remainHours = part("remainingHours"),
-        remainMinutes = part("remainingMinutes"),
-    )
-}
-
-// ---------- 主界面 ----------
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainApp() {
     val context = LocalContext.current
     var tab by remember { mutableStateOf(0) }
     var configVersion by remember { mutableStateOf(0) }
+    var quickVersion by remember { mutableStateOf(0) }
     var status by remember { mutableStateOf(BydEngine.cachedStatus()) }
     var statusTime by remember { mutableStateOf(BydEngine.cachedStatusTime()) }
     var loading by remember { mutableStateOf(false) }
     val configured = remember(configVersion) { BydEngine.isConfigured() }
+    val quickIds = remember(quickVersion) { readQuick(context) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-
-    fun runCommand(label: String, id: String, onDone: (JsonObject) -> Unit = {}) {
-        AppLogger.log("UI", "点击 $label (id=$id)")
-        Thread {
-            val result = BydEngine.execute(id)
-            val msg = result["msg"]?.toString() ?: ""
-            AppLogger.log("UI", "$label 返回：$msg")
-            mainHandler.post {
-                Toast.makeText(context, "$label：$msg", Toast.LENGTH_SHORT).show()
-                onDone(result)
-            }
-        }.start()
-    }
 
     fun refreshStatus() {
         if (loading) return
@@ -242,6 +307,27 @@ fun MainApp() {
                     statusTime = System.currentTimeMillis()
                 } else {
                     Toast.makeText(context, result["msg"]?.toString() ?: "车况获取失败", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+
+    fun runCommand(label: String, id: String) {
+        AppLogger.log("UI", "点击 $label (id=$id)")
+        Thread {
+            val result = BydEngine.execute(id)
+            val msg = result["msg"]?.toString() ?: ""
+            AppLogger.log("UI", "$label 返回：$msg")
+            mainHandler.post {
+                Toast.makeText(context, "$label：$msg", Toast.LENGTH_SHORT).show()
+                if (id == "ssck" || id == "gps") {
+                    if (result["ret"]?.toString() == "200") {
+                        status = result
+                        statusTime = System.currentTimeMillis()
+                    }
+                } else {
+                    // 指令执行后车辆状态有延迟，2.5 秒后自动回读一次车况
+                    mainHandler.postDelayed({ refreshStatus() }, 2500)
                 }
             }
         }.start()
@@ -302,25 +388,23 @@ fun MainApp() {
                     statusTime = statusTime,
                     configured = configured,
                     loading = loading,
+                    quickIds = quickIds,
                     onRefresh = { refreshStatus() },
                     onGoSettings = { tab = 3 },
-                    run = { label, id, cb -> runCommand(label, id, cb) },
+                    run = { label, id -> runCommand(label, id) },
                 )
                 1 -> StatusScreen(status, statusTime, loading, { refreshStatus() })
                 2 -> DeviceScreen()
                 else -> SettingsScreen(
                     configVersion = configVersion,
+                    quickIds = quickIds,
+                    onQuickChanged = { quickVersion += 1 },
                     onConfigSaved = {
                         configVersion += 1
                         status = BydEngine.cachedStatus()
                     },
                 )
             }
-            Text(
-                "非官方协议 · 仅供个人研究 · 日志：${AppLogger.logLocation()}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }
@@ -423,7 +507,7 @@ private fun VehicleHeroCard(
                 )
                 val detail = buildString {
                     if (charge.charging) {
-                        charge.power?.let { append("$it kW") }
+                        charge.powerKw?.let { append(String.format(Locale.US, "%.1f kW", it)) }
                         charge.timeToFull?.let {
                             if (isNotEmpty()) append(" · ")
                             append("预计 $it 充满")
@@ -433,11 +517,6 @@ private fun VehicleHeroCard(
                 if (detail.isNotEmpty()) {
                     Spacer(Modifier.size(8.dp))
                     Text(detail, color = TextOnDarkMuted, fontSize = 13.sp, style = NumStyle)
-                }
-                Spacer(Modifier.weight(1f))
-                val tips = status?.get("smallUiSmartChargeTips")?.toString()
-                if (!tips.isNullOrBlank() && tips != "null") {
-                    Text(tips, color = TextOnDarkMuted, fontSize = 12.sp)
                 }
             }
         }
@@ -458,38 +537,16 @@ private fun HeroMetric(label: String, value: String) {
     }
 }
 
-private val QUICK_ACTIONS = listOf(
-    Triple("解锁", "jscm", Icons.Filled.LockOpen),
-    Triple("上锁", "sdcm", Icons.Filled.Lock),
-    Triple("开空调", "ktdk9", Icons.Filled.AcUnit),
-    Triple("后备箱", "hbxk", Icons.Filled.Luggage),
-)
-
-private val HOME_GROUPS: List<Pair<String, List<Pair<String, String>>>> = listOf(
-    "车门与车窗" to listOf(
-        "解锁上电" to "jssd", "智能解锁" to "znpd",
-        "智能上电" to "znpds", "闪灯" to "clsd",
-        "鸣笛寻车" to "sdmd", "车窗透气" to "cctq",
-        "一键关窗" to "gbcc", "后备箱关" to "hbxg",
-    ),
-    "空调与座椅" to listOf(
-        "开空调" to "ktdk9", "关空调" to "ktgb",
-        "主驾通风" to "ztfk", "关主驾通风" to "ztfg",
-        "主驾加热" to "zjrk", "关主驾加热" to "zjrg",
-        "副驾通风" to "ftfk", "关副驾通风" to "ftfg",
-        "副驾加热" to "fjrk", "关副驾加热" to "fjrg",
-    ),
-)
-
 @Composable
 private fun HomeScreen(
     status: JsonObject?,
     statusTime: Long,
     configured: Boolean,
     loading: Boolean,
+    quickIds: List<String>,
     onRefresh: () -> Unit,
     onGoSettings: () -> Unit,
-    run: (String, String, (JsonObject) -> Unit) -> Unit,
+    run: (String, String) -> Unit,
 ) {
     VehicleHeroCard(status, statusTime, configured, loading, onRefresh, onGoSettings)
 
@@ -499,24 +556,35 @@ private fun HomeScreen(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("常用功能", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                QUICK_ACTIONS.forEach { (label, id, icon) ->
-                    QuickAction(label, icon, Modifier.weight(1f)) { run(label, id) {} }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("常用功能", fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                Text(
+                    "在设置里调整",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clickable { onGoSettings() }
+                        .padding(4.dp),
+                )
+            }
+            quickIds.chunked(3).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    row.forEach { id ->
+                        QuickAction(labelOf(id), iconOf(id), Modifier.weight(1f)) {
+                            run(labelOf(id), id)
+                        }
+                    }
+                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
-    }
-
-    HOME_GROUPS.forEach { (title, items) ->
-        ActionCard(title, items, run)
     }
 }
 
 @Composable
 private fun QuickAction(
     label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -530,36 +598,6 @@ private fun QuickAction(
     ) {
         Icon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
         Text(label, fontSize = 13.sp)
-    }
-}
-
-@Composable
-private fun ActionCard(
-    title: String,
-    items: List<Pair<String, String>>,
-    run: (String, String, (JsonObject) -> Unit) -> Unit,
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(title, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-            Spacer(Modifier.size(4.dp))
-            items.chunked(2).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row.forEach { (label, id) ->
-                        OutlinedButton(
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp),
-                            onClick = { run(label, id) {} },
-                        ) { Text(label, fontSize = 13.sp) }
-                    }
-                    if (row.size == 1) Spacer(Modifier.weight(1f))
-                }
-            }
-        }
     }
 }
 
@@ -590,45 +628,75 @@ private fun StatusScreen(
     }
 
     InfoCard(
+        "车门（开关 · 锁）",
+        listOf(
+            "左前门" to doorText(status, "leftFrontDoor", "leftFrontDoorLock"),
+            "右前门" to doorText(status, "rightFrontDoor", "rightFrontDoorLock"),
+            "左后门" to doorText(status, "leftRearDoor", "leftRearDoorLock"),
+            "右后门" to doorText(status, "rightRearDoor", "rightRearDoorLock"),
+        ),
+    )
+    InfoCard(
+        "车窗与盖",
+        listOf(
+            "左前窗" to windowText(status, "leftFrontWindow"),
+            "右前窗" to windowText(status, "rightFrontWindow"),
+            "左后窗" to windowText(status, "leftRearWindow"),
+            "右后窗" to windowText(status, "rightRearWindow"),
+            "天窗" to windowText(status, "skylight"),
+            "前舱盖" to openText(status, "frontCover"),
+            "后备箱" to openText(status, "trunkLid"),
+            "开启窗数" to "${windowsOpen(status)} 扇",
+        ),
+    )
+    InfoCard(
+        "空调",
+        listOf(
+            "开关" to acPower(status),
+            "温度" to (
+                num(status, "mainSettingTempNew")?.let { String.format(Locale.US, "%.1f ℃", it) }
+                    ?: num(status, "mainSettingTemp")?.let { "档位 ${it.toInt()}" }
+                    ?: "--"
+                ),
+            "风量" to (
+                num(status, "windLevel")?.let { "${it.toInt()} 档" }
+                    ?: num(status, "windLevelStatus")?.let { "${it.toInt()} 档" }
+                    ?: "--"
+                ),
+            "循环" to when (num(status, "cycleMode") ?: num(status, "airRunState")) {
+                1.0 -> "外循环"
+                2.0 -> "内循环"
+                else -> "--"
+            },
+        ),
+    )
+    InfoCard(
         "充电",
         listOf(
             "状态" to if (charge.charging) "充电中" else "未充电",
-            "充电功率" to (if (charge.charging) (charge.power?.let { "$it kW" } ?: "--") else "--"),
-            "预计充满" to (if (charge.charging) (charge.timeToFull ?: "--") else "--"),
-            "当前电量" to (num(status, "elecPercent")?.let { "${it.toInt()}%" } ?: "--"),
+            "功率" to (if (charge.charging) charge.powerKw?.let { String.format(Locale.US, "%.1f kW", it) } ?: "--" else "--"),
+            "预计充满" to (if (charge.charging) charge.timeToFull ?: "--" else "--"),
+            "电量" to (num(status, "elecPercent")?.let { "${it.toInt()}%" } ?: "--"),
         ),
     )
     InfoCard(
         "能量与里程",
         listOf(
-            "电量" to (num(status, "elecPercent")?.let { "${it.toInt()}%" } ?: "--"),
             "纯电续航" to (num(status, "evEndurance")?.let { "${it.toInt()} km" } ?: "--"),
             "燃油续航" to (num(status, "oilEndurance")?.let { "${it.toInt()} km" } ?: "--"),
             "总里程" to (num(status, "totalMileage")?.let { "${it.toInt()} km" } ?: "--"),
             "平均能耗" to txt(status, "energyConsumption"),
             "HEV 里程" to txt(status, "hevMileage"),
+            "EV 里程" to txt(status, "evMileage"),
         ),
     )
     InfoCard(
-        "胎压 (kPa)",
+        "胎压",
         listOf(
             "左前" to txt(status, "leftFrontTirepressure"),
             "右前" to txt(status, "rightFrontTirepressure"),
             "左后" to txt(status, "leftRearTirepressure"),
             "右后" to txt(status, "rightRearTirepressure"),
-        ),
-    )
-    InfoCard(
-        "门窗",
-        listOf(
-            "车门锁" to when (lockState(status)) {
-                true -> "已上锁"
-                false -> "未上锁"
-                null -> "--"
-            },
-            "后备箱" to openLabel(status, "trunkLid"),
-            "天窗" to openLabel(status, "skylight"),
-            "车窗" to windowsOpen(status).let { if (it == 0) "全部关闭" else "$it 扇开启" },
         ),
     )
     InfoCard(
@@ -650,11 +718,18 @@ private fun StatusScreen(
     )
 }
 
-/** 车门/后备箱/天窗：0=关闭、1=打开（DoorOpenState） */
-private fun openLabel(o: JsonObject?, key: String): String = when (num(o, key)) {
-    1.0 -> "开启"
-    0.0 -> "关闭"
-    else -> "--"
+private fun doorText(o: JsonObject?, openKey: String, lockKey: String): String {
+    val open = when (num(o, openKey)) {
+        1.0 -> "开启"
+        0.0 -> "关闭"
+        else -> "--"
+    }
+    val lock = when (num(o, lockKey)) {
+        2.0 -> "已锁"
+        1.0 -> "未锁"
+        else -> "--"
+    }
+    return "$open · $lock"
 }
 
 @Composable
@@ -671,7 +746,7 @@ private fun InfoCard(title: String, rows: List<Pair<String, String>>) {
                     pair.forEach { (k, v) ->
                         Column(Modifier.weight(1f)) {
                             Text(k, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(v, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, style = NumStyle)
+                            Text(v, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, style = NumStyle)
                         }
                     }
                     if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -787,7 +862,12 @@ private fun DeviceScreen() {
 }
 
 @Composable
-private fun SettingsScreen(configVersion: Int, onConfigSaved: () -> Unit) {
+private fun SettingsScreen(
+    configVersion: Int,
+    quickIds: List<String>,
+    onQuickChanged: () -> Unit,
+    onConfigSaved: () -> Unit,
+) {
     val context = LocalContext.current
     val saved = remember(configVersion) { BydEngine.loadConfig() }
     var editing by remember(configVersion) { mutableStateOf(saved == null) }
@@ -951,6 +1031,9 @@ private fun SettingsScreen(configVersion: Int, onConfigSaved: () -> Unit) {
         }
     }
 
+    Text("常用功能（首页）", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+    QuickConfigCard(context, quickIds, onQuickChanged)
+
     Text("其他", fontWeight = FontWeight.Bold, fontSize = 16.sp)
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -968,12 +1051,91 @@ private fun SettingsScreen(configVersion: Int, onConfigSaved: () -> Unit) {
             ) { Text("清除会话并重新登录") }
             HorizontalDivider()
             Text("日志文件：${AppLogger.logLocation()}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("版本 1.5.0（versionCode 5）· 单体 APK，无本地 HTTP", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("版本 1.6.0（versionCode 6）· 单体 APK，无本地 HTTP", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
-                "同账号登录会把官方 APP 挤下线；非官方协议有风控风险，自行评估。",
+                "非官方协议 · 仅供个人研究 · 同账号登录会把官方 APP 挤下线，账号风控风险自行评估。",
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+/** 常用功能：已选可上移/下移/移除，未选的可点「添加」，最多 6 个 */
+@Composable
+private fun QuickConfigCard(context: Context, quickIds: List<String>, onChanged: () -> Unit) {
+    var list by remember(quickIds) { mutableStateOf(quickIds.toList()) }
+
+    fun persist(next: List<String>) {
+        list = next
+        writeQuick(context, next)
+        Shortcuts.sync(context, next)
+        onChanged()
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "已选 ${list.size}/$MAX_QUICK，顺序即首页顺序",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            list.forEachIndexed { index, id ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "${index + 1}. ${labelOf(id)}",
+                        fontSize = 14.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = {
+                            if (index > 0) {
+                                val next = list.toMutableList()
+                                val item = next.removeAt(index)
+                                next.add(index - 1, item)
+                                persist(next)
+                            }
+                        },
+                        enabled = index > 0,
+                    ) { Text("上移") }
+                    TextButton(
+                        onClick = {
+                            if (index < list.lastIndex) {
+                                val next = list.toMutableList()
+                                val item = next.removeAt(index)
+                                next.add(index + 1, item)
+                                persist(next)
+                            }
+                        },
+                        enabled = index < list.lastIndex,
+                    ) { Text("下移") }
+                    TextButton(
+                        onClick = {
+                            if (list.size > 1) persist(list.filterIndexed { i, _ -> i != index })
+                        },
+                        enabled = list.size > 1,
+                    ) { Text("移除") }
+                }
+            }
+            HorizontalDivider()
+            Text("可添加", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            ALL_COMMANDS.filter { it.id !in list }.chunked(3).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { cmd ->
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            enabled = list.size < MAX_QUICK,
+                            onClick = { if (list.size < MAX_QUICK) persist(list + cmd.id) },
+                        ) { Text(cmd.label, fontSize = 12.sp) }
+                    }
+                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
         }
     }
 }
