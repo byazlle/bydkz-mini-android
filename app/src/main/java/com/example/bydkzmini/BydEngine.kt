@@ -19,7 +19,7 @@ import org.json.JSONObject
 object BydEngine {
     private const val SECURE_PREFS = "bydmini_secure"
     private const val STATUS_PREFS = "bydmini_status"
-    private const val READ_ONLY_IDS = setOf("ssck", "ssck1", "gps", "cxwz", "cxwz1")
+    private val READ_ONLY_IDS = setOf("ssck", "ssck1", "gps", "cxwz", "cxwz1")
 
     private var appContext: Context? = null
     private var securePrefs: SharedPreferences? = null
