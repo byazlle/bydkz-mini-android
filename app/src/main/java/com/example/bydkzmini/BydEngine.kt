@@ -27,6 +27,7 @@ object BydEngine {
     private var clientCfg: BydConfig? = null
     private var resolvedVin: String = ""
     private var lastCommandAt = 0L
+    private var loggedStatusKeys = false
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -262,7 +263,13 @@ object BydEngine {
             )
             AppLogger.log("ENGINE", "下发指令 id=$id vin=$vin")
             val result = Mappings.dispatch(id, context)
-            if (id in READ_ONLY_IDS) cacheStatus(result)
+            if (id in READ_ONLY_IDS) {
+                cacheStatus(result)
+                if (!loggedStatusKeys && result["ret"]?.toString() == "200") {
+                    loggedStatusKeys = true
+                    AppLogger.log("STATUS", "车况字段：${result.keys.joinToString(",")}")
+                }
+            }
             result
         } catch (e: Exception) {
             val msg = humanize(e)

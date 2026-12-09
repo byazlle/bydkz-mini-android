@@ -10,6 +10,11 @@ object Mappings {
         "elecPercent", "evEndurance", "oilPercent", "oilEndurance", "hevMileage",
         "evMileage", "totalMileage", "energyConsumption", "totalConsumption", "time",
         "smallUiSmartChargeTips", "remainingHours", "remainingMinutes", "chargingPower", "onlineState",
+        // 充电相关（字段名与云端一致，见 BeYourDreams/byd_china 的 realtime 模型）
+        "chargeState", "chargingState", "waitStatus", "rate", "fullHour", "fullMinute",
+        "lessOneMin", "chargingSystem", "bookingChargeState",
+        // 行车与空调补充
+        "powerGear", "speed", "connectState", "tempInCar", "mainSettingTempNew",
     )
 
     class Context(
@@ -52,11 +57,15 @@ object Mappings {
         return out
     }
 
+    /**
+     * 车门锁状态。云端取值：0=不可用、1=未上锁、2=已上锁（见 LockState 枚举）。
+     * 旧实现把 1 当已锁，导致官方 APP 显示已锁、这里显示未上锁。
+     */
     private fun isLocked(info: JsonObject): Boolean? {
         val fields = listOf("leftFrontDoorLock", "rightFrontDoorLock", "leftRearDoorLock", "rightRearDoorLock")
-        val values = fields.mapNotNull { info[it]?.toString()?.toDoubleOrNull() }
-        if (values.isEmpty()) return null
-        return values.count { it == 1.0 } >= Math.ceil(values.size / 2.0).toInt()
+        val known = fields.mapNotNull { info[it]?.toString()?.toDoubleOrNull() }.filter { it != 0.0 }
+        if (known.isEmpty()) return null
+        return known.all { it == 2.0 }
     }
 
     fun dispatch(id: String, ctx: Context): JsonObject {

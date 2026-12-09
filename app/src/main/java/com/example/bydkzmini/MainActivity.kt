@@ -21,11 +21,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -34,15 +32,13 @@ import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DirectionsCar
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Luggage
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -71,40 +67,43 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import com.example.bydkzmini.protocol.BydConfig
 import com.example.bydkzmini.protocol.JsonObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+// ---------- 设计令牌：间距 4/8/12/16/24，圆角 10/16/24，单一强调色 ----------
 private val BrandBlue = Color(0xFF1B6EF3)
 private val DeepNavy = Color(0xFF0E1D33)
-private val DeepNavy2 = Color(0xFF17324F)
+private val TextOnDark = Color(0xFFF4F7FC)
+private val TextOnDarkMuted = Color(0xFF9FB0C7)
 private val OkGreen = Color(0xFF19A974)
-private val WarnAmber = Color(0xFFE8A33D)
 
 private val AppScheme = lightColorScheme(
     primary = BrandBlue,
     onPrimary = Color.White,
     primaryContainer = Color(0xFFE3EDFF),
     onPrimaryContainer = Color(0xFF0A2B66),
-    secondary = DeepNavy2,
+    secondary = DeepNavy,
     background = Color(0xFFF5F7FB),
     surface = Color.White,
     surfaceVariant = Color(0xFFEDF1F8),
     onSurface = Color(0xFF121926),
-    onSurfaceVariant = Color(0xFF4A5568),
+    onSurfaceVariant = Color(0xFF55617A),
     error = Color(0xFFD14343),
 )
+
+/** 数字等宽，避免刷新时数值跳动 */
+private val NumStyle = TextStyle(fontFeatureSettings = "tnum")
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -138,6 +137,8 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+// ---------- 数据解析 ----------
+
 private fun num(o: JsonObject?, key: String): Double? = o?.get(key)?.toString()?.toDoubleOrNull()
 
 private fun txt(o: JsonObject?, key: String): String {
@@ -145,15 +146,64 @@ private fun txt(o: JsonObject?, key: String): String {
     return if (v.isBlank() || v == "null" || v == "[]") "--" else v
 }
 
+/** 车门锁：0=不可用、1=未上锁、2=已上锁（LockState 枚举） */
 private fun lockState(o: JsonObject?): Boolean? {
     val keys = listOf("leftFrontDoorLock", "rightFrontDoorLock", "leftRearDoorLock", "rightRearDoorLock")
-    val values = keys.mapNotNull { num(o, it) }
-    if (values.isEmpty()) return null
-    return values.count { it == 1.0 } >= 2
+    val known = keys.mapNotNull { num(o, it) }.filter { it != 0.0 }
+    if (known.isEmpty()) return null
+    return known.all { it == 2.0 }
 }
+
+/** 车窗：1=关闭、2=打开（WindowState 枚举） */
+private fun windowsOpen(o: JsonObject?): Int =
+    listOf("leftFrontWindow", "rightFrontWindow", "leftRearWindow", "rightRearWindow")
+        .count { num(o, it) == 2.0 }
 
 private fun fmtTime(ts: Long): String =
     if (ts <= 0) "--" else SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(ts))
+
+private class ChargeInfo(
+    val charging: Boolean,
+    val power: String?,
+    val fullHours: Int?,
+    val fullMinutes: Int?,
+    val remainHours: Int?,
+    val remainMinutes: Int?,
+) {
+    val timeToFull: String?
+        get() {
+            val h = fullHours ?: remainHours
+            val m = fullMinutes ?: remainMinutes
+            if (h == null && m == null) return null
+            val hh = h ?: 0
+            val mm = m ?: 0
+            if (hh <= 0 && mm <= 0) return "不足 1 分钟"
+            return if (hh > 0) "$hh 小时 $mm 分" else "$mm 分钟"
+        }
+}
+
+/** 充电：chargeState/chargingState 中 1=充电中（ChargingState 枚举） */
+private fun chargeInfo(o: JsonObject?): ChargeInfo {
+    val state = num(o, "chargeState") ?: num(o, "chargingState")
+    val powerRaw = o?.get("chargingPower")?.toString()
+    val rate = num(o, "rate")
+    val power = when {
+        powerRaw != null && powerRaw != "null" && powerRaw.toDoubleOrNull() != null -> powerRaw
+        rate != null && rate > 0 -> String.format(Locale.US, "%.1f", rate)
+        else -> null
+    }
+    fun part(key: String): Int? = num(o, key)?.toInt()?.takeIf { it >= 0 }
+    return ChargeInfo(
+        charging = state == 1.0,
+        power = power,
+        fullHours = part("fullHour"),
+        fullMinutes = part("fullMinute"),
+        remainHours = part("remainingHours"),
+        remainMinutes = part("remainingMinutes"),
+    )
+}
+
+// ---------- 主界面 ----------
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -222,16 +272,6 @@ fun MainApp() {
                         )
                     }
                 },
-                actions = {
-                    Icon(
-                        Icons.Filled.Refresh,
-                        contentDescription = "刷新车况",
-                        modifier = Modifier
-                            .padding(end = 16.dp)
-                            .size(22.dp)
-                            .clickable { if (configured) refreshStatus() else tab = 3 },
-                    )
-                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
             )
         },
@@ -253,7 +293,7 @@ fun MainApp() {
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             when (tab) {
@@ -276,7 +316,6 @@ fun MainApp() {
                     },
                 )
             }
-            Spacer(Modifier.height(8.dp))
             Text(
                 "非官方协议 · 仅供个人研究 · 日志：${AppLogger.logLocation()}",
                 style = MaterialTheme.typography.bodySmall,
@@ -286,8 +325,9 @@ fun MainApp() {
     }
 }
 
+/** 车辆状态主卡：锁状态 + 三指标 + 充电信息 + 右侧刷新 */
 @Composable
-private fun StatusHeroCard(
+private fun VehicleHeroCard(
     status: JsonObject?,
     statusTime: Long,
     configured: Boolean,
@@ -296,70 +336,108 @@ private fun StatusHeroCard(
     onGoSettings: () -> Unit,
 ) {
     val locked = lockState(status)
+    val charge = chargeInfo(status)
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        colors = CardDefaults.cardColors(containerColor = DeepNavy),
     ) {
-        Box(
-            modifier = Modifier
-                .background(Brush.linearGradient(listOf(DeepNavy, DeepNavy2)))
-                .padding(20.dp),
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        if (locked == false) Icons.Filled.LockOpen else Icons.Filled.Lock,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(34.dp),
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    if (locked == false) Icons.Filled.LockOpen else Icons.Filled.Lock,
+                    contentDescription = null,
+                    tint = TextOnDark,
+                    modifier = Modifier.size(32.dp),
+                )
+                Spacer(Modifier.size(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        when {
+                            !configured -> "未配置账号"
+                            locked == true -> "车辆已上锁"
+                            locked == false -> "车辆未上锁"
+                            else -> "车况未知"
+                        },
+                        color = TextOnDark,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold,
                     )
-                    Spacer(Modifier.size(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            when {
-                                !configured -> "未配置账号"
-                                locked == true -> "车辆已上锁"
-                                locked == false -> "车辆未上锁"
-                                else -> "车况未知"
-                            },
-                            color = Color.White,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            when {
-                                !configured -> "点「设置」填写账号与控车 PIN"
-                                status == null -> "点右上角刷新获取车况"
-                                else -> "更新时间 ${fmtTime(statusTime)}"
-                            },
-                            color = Color.White.copy(alpha = 0.7f),
-                            fontSize = 13.sp,
-                        )
-                    }
+                    Text(
+                        when {
+                            !configured -> "点「设置」填写账号与控车 PIN"
+                            status == null -> "点右侧刷新获取车况"
+                            else -> "更新于 ${fmtTime(statusTime)}"
+                        },
+                        color = TextOnDarkMuted,
+                        fontSize = 13.sp,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clickable { if (configured) onRefresh() else onGoSettings() },
+                    contentAlignment = Alignment.Center,
+                ) {
                     if (loading) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(20.dp),
-                            color = Color.White,
+                            color = TextOnDark,
                             strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(
+                            Icons.Filled.Refresh,
+                            contentDescription = "刷新车况",
+                            tint = TextOnDark,
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                    HeroMetric("电量", num(status, "elecPercent")?.let { "${it.toInt()}%" } ?: "--")
-                    HeroMetric("纯电续航", num(status, "evEndurance")?.let { "${it.toInt()} km" } ?: "--")
-                    HeroMetric("总里程", num(status, "totalMileage")?.let { "${it.toInt()} km" } ?: "--")
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                HeroMetric("电量", num(status, "elecPercent")?.let { "${it.toInt()}%" } ?: "--")
+                HeroMetric("纯电续航", num(status, "evEndurance")?.let { "${it.toInt()} km" } ?: "--")
+                HeroMetric("总里程", num(status, "totalMileage")?.let { "${it.toInt()} km" } ?: "--")
+            }
+
+            HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Filled.FlashOn,
+                    contentDescription = null,
+                    tint = if (charge.charging) OkGreen else TextOnDarkMuted,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.size(8.dp))
+                Text(
+                    if (charge.charging) "充电中" else "未在充电",
+                    color = if (charge.charging) OkGreen else TextOnDarkMuted,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                val detail = buildString {
+                    if (charge.charging) {
+                        charge.power?.let { append("$it kW") }
+                        charge.timeToFull?.let {
+                            if (isNotEmpty()) append(" · ")
+                            append("预计 $it 充满")
+                        }
+                    }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        if (configured) "刷新" else "去配置",
-                        color = Color.White,
-                        modifier = Modifier
-                            .background(Color.White.copy(alpha = 0.16f), RoundedCornerShape(10.dp))
-                            .clickable { if (configured) onRefresh() else onGoSettings() }
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        fontSize = 13.sp,
-                    )
+                if (detail.isNotEmpty()) {
+                    Spacer(Modifier.size(8.dp))
+                    Text(detail, color = TextOnDarkMuted, fontSize = 13.sp, style = NumStyle)
+                }
+                Spacer(Modifier.weight(1f))
+                val tips = status?.get("smallUiSmartChargeTips")?.toString()
+                if (!tips.isNullOrBlank() && tips != "null") {
+                    Text(tips, color = TextOnDarkMuted, fontSize = 12.sp)
                 }
             }
         }
@@ -369,10 +447,39 @@ private fun StatusHeroCard(
 @Composable
 private fun HeroMetric(label: String, value: String) {
     Column {
-        Text(value, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-        Text(label, color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
+        Text(
+            value,
+            color = TextOnDark,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.SemiBold,
+            style = NumStyle,
+        )
+        Text(label, color = TextOnDarkMuted, fontSize = 12.sp)
     }
 }
+
+private val QUICK_ACTIONS = listOf(
+    Triple("解锁", "jscm", Icons.Filled.LockOpen),
+    Triple("上锁", "sdcm", Icons.Filled.Lock),
+    Triple("开空调", "ktdk9", Icons.Filled.AcUnit),
+    Triple("后备箱", "hbxk", Icons.Filled.Luggage),
+)
+
+private val HOME_GROUPS: List<Pair<String, List<Pair<String, String>>>> = listOf(
+    "车门与车窗" to listOf(
+        "解锁上电" to "jssd", "智能解锁" to "znpd",
+        "智能上电" to "znpds", "闪灯" to "clsd",
+        "鸣笛寻车" to "sdmd", "车窗透气" to "cctq",
+        "一键关窗" to "gbcc", "后备箱关" to "hbxg",
+    ),
+    "空调与座椅" to listOf(
+        "开空调" to "ktdk9", "关空调" to "ktgb",
+        "主驾通风" to "ztfk", "关主驾通风" to "ztfg",
+        "主驾加热" to "zjrk", "关主驾加热" to "zjrg",
+        "副驾通风" to "ftfk", "关副驾通风" to "ftfg",
+        "副驾加热" to "fjrk", "关副驾加热" to "fjrg",
+    ),
+)
 
 @Composable
 private fun HomeScreen(
@@ -384,31 +491,26 @@ private fun HomeScreen(
     onGoSettings: () -> Unit,
     run: (String, String, (JsonObject) -> Unit) -> Unit,
 ) {
-    StatusHeroCard(status, statusTime, configured, loading, onRefresh, onGoSettings)
+    VehicleHeroCard(status, statusTime, configured, loading, onRefresh, onGoSettings)
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("常用功能", fontWeight = FontWeight.Bold, fontSize = 16.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                QuickAction("解锁", Icons.Filled.LockOpen, Modifier.weight(1f)) { run("解锁", "jscm") {} }
-                QuickAction("上锁", Icons.Filled.Lock, Modifier.weight(1f)) { run("上锁", "sdcm") {} }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                QuickAction("开空调", Icons.Filled.AcUnit, Modifier.weight(1f)) { run("开空调", "ktdk9") {} }
-                QuickAction("后备箱", Icons.Filled.Luggage, Modifier.weight(1f)) { run("后备箱", "hbxk") {} }
+                QUICK_ACTIONS.forEach { (label, id, icon) ->
+                    QuickAction(label, icon, Modifier.weight(1f)) { run(label, id) {} }
+                }
             }
         }
     }
 
-    SectionCard(
-        "车窗与提醒",
-        listOf("车窗透气" to "cctq", "一键关窗" to "gbcc", "闪灯提醒" to "sdmd", "智能解锁" to "znpd"),
-        run,
-    )
+    HOME_GROUPS.forEach { (title, items) ->
+        ActionCard(title, items, run)
+    }
 }
 
 @Composable
@@ -420,36 +522,37 @@ private fun QuickAction(
 ) {
     Column(
         modifier = modifier
-            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 14.dp),
+            .padding(vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
-        Text(label, fontSize = 14.sp)
+        Text(label, fontSize = 13.sp)
     }
 }
 
 @Composable
-private fun SectionCard(
+private fun ActionCard(
     title: String,
     items: List<Pair<String, String>>,
     run: (String, String, (JsonObject) -> Unit) -> Unit,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            Spacer(Modifier.size(4.dp))
             items.chunked(2).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     row.forEach { (label, id) ->
                         OutlinedButton(
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(10.dp),
                             onClick = { run(label, id) {} },
                         ) { Text(label, fontSize = 13.sp) }
                     }
@@ -467,39 +570,43 @@ private fun StatusScreen(
     loading: Boolean,
     onRefresh: () -> Unit,
 ) {
+    val charge = chargeInfo(status)
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("车辆状态", fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
-        OutlinedButton(onClick = onRefresh, shape = RoundedCornerShape(12.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text("车辆状态", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text(
+                "更新于 ${fmtTime(statusTime)}",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        OutlinedButton(onClick = onRefresh, shape = RoundedCornerShape(10.dp)) {
             if (loading) {
                 CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                Spacer(Modifier.size(6.dp))
+                Spacer(Modifier.size(8.dp))
             }
             Text("刷新")
         }
     }
-    Text("更新时间 ${fmtTime(statusTime)}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
     InfoCard(
-        "能量",
+        "充电",
+        listOf(
+            "状态" to if (charge.charging) "充电中" else "未充电",
+            "充电功率" to (if (charge.charging) (charge.power?.let { "$it kW" } ?: "--") else "--"),
+            "预计充满" to (if (charge.charging) (charge.timeToFull ?: "--") else "--"),
+            "当前电量" to (num(status, "elecPercent")?.let { "${it.toInt()}%" } ?: "--"),
+        ),
+    )
+    InfoCard(
+        "能量与里程",
         listOf(
             "电量" to (num(status, "elecPercent")?.let { "${it.toInt()}%" } ?: "--"),
             "纯电续航" to (num(status, "evEndurance")?.let { "${it.toInt()} km" } ?: "--"),
             "燃油续航" to (num(status, "oilEndurance")?.let { "${it.toInt()} km" } ?: "--"),
-            "平均能耗" to txt(status, "energyConsumption"),
-        ),
-    )
-    InfoCard(
-        "里程",
-        listOf(
             "总里程" to (num(status, "totalMileage")?.let { "${it.toInt()} km" } ?: "--"),
+            "平均能耗" to txt(status, "energyConsumption"),
             "HEV 里程" to txt(status, "hevMileage"),
-            "EV 里程" to txt(status, "evMileage"),
-            "在线状态" to when (num(status, "onlineState")) {
-                1.0 -> "在线"
-                2.0 -> "离线"
-                null -> "--"
-                else -> txt(status, "onlineState")
-            },
         ),
     )
     InfoCard(
@@ -519,16 +626,32 @@ private fun StatusScreen(
                 false -> "未上锁"
                 null -> "--"
             },
-            "后备箱" to closeLabel(status, "trunkLid"),
-            "天窗" to closeLabel(status, "skylight"),
-            "车窗" to listOf("leftFrontWindow", "rightFrontWindow", "leftRearWindow", "rightRearWindow")
-                .count { num(status, it) == 1.0 }
-                .let { if (it == 0) "全部关闭" else "$it 扇开启" },
+            "后备箱" to openLabel(status, "trunkLid"),
+            "天窗" to openLabel(status, "skylight"),
+            "车窗" to windowsOpen(status).let { if (it == 0) "全部关闭" else "$it 扇开启" },
+        ),
+    )
+    InfoCard(
+        "车辆状态",
+        listOf(
+            "在线" to when (num(status, "onlineState")) {
+                1.0 -> "在线"
+                2.0 -> "离线"
+                else -> "--"
+            },
+            "电源档位" to when (num(status, "powerGear")) {
+                1.0 -> "OFF"
+                3.0 -> "ON"
+                else -> "--"
+            },
+            "车速" to (num(status, "speed")?.let { "${it.toInt()} km/h" } ?: "--"),
+            "车内温度" to (num(status, "tempInCar")?.let { "${it.toInt()} ℃" } ?: "--"),
         ),
     )
 }
 
-private fun closeLabel(o: JsonObject?, key: String): String = when (num(o, key)) {
+/** 车门/后备箱/天窗：0=关闭、1=打开（DoorOpenState） */
+private fun openLabel(o: JsonObject?, key: String): String = when (num(o, key)) {
     1.0 -> "开启"
     0.0 -> "关闭"
     else -> "--"
@@ -538,17 +661,17 @@ private fun closeLabel(o: JsonObject?, key: String): String = when (num(o, key))
 private fun InfoCard(title: String, rows: List<Pair<String, String>>) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp)
             rows.chunked(2).forEach { pair ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     pair.forEach { (k, v) ->
                         Column(Modifier.weight(1f)) {
                             Text(k, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(v, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            Text(v, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, style = NumStyle)
                         }
                     }
                     if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -582,14 +705,18 @@ private fun DeviceScreen() {
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("靠近自动解锁", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    Text("后台扫描车辆蓝牙，按信号强度触发", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "后台扫描车辆蓝牙，按信号强度触发",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 Switch(
                     checked = proximityOn,
@@ -618,10 +745,10 @@ private fun DeviceScreen() {
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("车辆蓝牙", fontWeight = FontWeight.Bold, fontSize = 16.sp)
             Text(
                 if (bound.isEmpty()) "未绑定（默认匹配名称含 BYD 的任何设备）" else "已绑定：$bound",
@@ -631,7 +758,7 @@ private fun DeviceScreen() {
             devices.forEach { name ->
                 OutlinedButton(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     onClick = {
                         bound = name
                         prefs.edit().putString(ProximityService.KEY_BOUND_DEVICE, name).apply()
@@ -647,18 +774,15 @@ private fun DeviceScreen() {
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
     ) {
-        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.Top) {
-            Icon(Icons.Filled.Warning, contentDescription = null, tint = WarnAmber, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.size(8.dp))
-            Text(
-                "蓝牙只用来判断远近，不解锁车辆；所有指令仍走云端。后台被杀后近场会失效。",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-            )
-        }
+        Text(
+            "蓝牙只用来判断远近，不解锁车辆；所有指令仍走云端。后台被杀后近场会失效。",
+            modifier = Modifier.padding(16.dp),
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+        )
     }
 }
 
@@ -677,13 +801,18 @@ private fun SettingsScreen(configVersion: Int, onConfigSaved: () -> Unit) {
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (!editing && saved != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = OkGreen, modifier = Modifier.size(22.dp))
+                    Icon(
+                        Icons.Filled.CheckCircle,
+                        contentDescription = null,
+                        tint = OkGreen,
+                        modifier = Modifier.size(24.dp),
+                    )
                     Spacer(Modifier.size(8.dp))
                     Column(Modifier.weight(1f)) {
                         Text("已保存并验证", fontWeight = FontWeight.SemiBold)
@@ -699,19 +828,20 @@ private fun SettingsScreen(configVersion: Int, onConfigSaved: () -> Unit) {
                         fontSize = 14.sp,
                         modifier = Modifier
                             .clickable { editing = true }
-                            .padding(6.dp),
+                            .padding(8.dp),
                     )
                 }
                 HorizontalDivider()
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
                         onClick = { editing = true },
                     ) { Text("重新配置") }
                     Button(
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        enabled = !testing,
                         onClick = {
                             val cfg = BydEngine.loadConfig()
                             if (cfg == null) {
@@ -732,13 +862,17 @@ private fun SettingsScreen(configVersion: Int, onConfigSaved: () -> Unit) {
                     ) {
                         if (testing) {
                             CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
-                            Spacer(Modifier.size(6.dp))
+                            Spacer(Modifier.size(8.dp))
                         }
                         Text("验证")
                     }
                 }
             } else {
-                Text("填写后点「保存并测试」，会真实登录一次并读取车辆列表，成功才收起。", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "填写后点「保存并测试」，会真实登录一次并读取车辆列表，成功才收起。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 OutlinedTextField(
                     value = username,
                     onValueChange = { username = it },
@@ -770,10 +904,10 @@ private fun SettingsScreen(configVersion: Int, onConfigSaved: () -> Unit) {
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
                         enabled = !testing,
                         onClick = {
                             testing = true
@@ -795,14 +929,14 @@ private fun SettingsScreen(configVersion: Int, onConfigSaved: () -> Unit) {
                     ) {
                         if (testing) {
                             CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
-                            Spacer(Modifier.size(6.dp))
+                            Spacer(Modifier.size(8.dp))
                         }
                         Text(if (testing) "验证中…" else "保存并测试")
                     }
                     if (saved != null) {
                         OutlinedButton(
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(10.dp),
                             onClick = {
                                 editing = false
                                 username = saved.username
@@ -820,13 +954,13 @@ private fun SettingsScreen(configVersion: Int, onConfigSaved: () -> Unit) {
     Text("其他", fontWeight = FontWeight.Bold, fontSize = 16.sp)
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(10.dp),
                 onClick = {
                     BydEngine.resetSession()
                     Toast.makeText(context, "会话已清除，下次操作会重新登录", Toast.LENGTH_SHORT).show()
@@ -834,7 +968,7 @@ private fun SettingsScreen(configVersion: Int, onConfigSaved: () -> Unit) {
             ) { Text("清除会话并重新登录") }
             HorizontalDivider()
             Text("日志文件：${AppLogger.logLocation()}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("版本 1.4.0（versionCode 4）· 单体 APK，无本地 HTTP", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("版本 1.5.0（versionCode 5）· 单体 APK，无本地 HTTP", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
                 "同账号登录会把官方 APP 挤下线；非官方协议有风控风险，自行评估。",
                 fontSize = 12.sp,
@@ -843,6 +977,3 @@ private fun SettingsScreen(configVersion: Int, onConfigSaved: () -> Unit) {
         }
     }
 }
-
-@Suppress("unused")
-private fun previewConfig(): BydConfig? = null
